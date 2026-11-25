@@ -5,17 +5,83 @@ async def test_create_couple_and_read_it(client, make_couple, auth_headers):
     tokens, headers, couple = await make_couple("owner@example.com")
 
     assert len(couple["members"]) == 1
+    assert couple["members"][0]["role"] == "creator"
+    assert couple["my_role"] == "creator"
+    assert couple["wedding_date"] is None
     assert couple["calendar"] is None
 
     response = await client.get("/api/v1/couples/me", headers=headers)
     assert response.status_code == 200
     assert response.json()["id"] == couple["id"]
+    assert response.json()["my_role"] == "creator"
+
+
+async def test_create_couple_accepts_wedding_date(client, register, auth_headers):
+    tokens = await register("owner@example.com")
+
+    response = await client.post(
+        "/api/v1/couples",
+        json={
+            "title": "Us",
+            "together_since": "2024-02-14",
+            "wedding_date": "2026-08-15",
+        },
+        headers=auth_headers(tokens),
+    )
+    assert response.status_code == 201
+    assert response.json()["wedding_date"] == "2026-08-15"
+    assert response.json()["my_role"] == "creator"
+
+
+async def test_create_couple_requires_title_and_together_since(client, register, auth_headers):
+    tokens = await register("owner@example.com")
+    headers = auth_headers(tokens)
+
+    response = await client.post("/api/v1/couples", json={}, headers=headers)
+    assert response.status_code == 422
+
+    response = await client.post(
+        "/api/v1/couples",
+        json={"title": "Us"},
+        headers=headers,
+    )
+    assert response.status_code == 422
+
+    response = await client.post(
+        "/api/v1/couples",
+        json={"together_since": "2024-02-14"},
+        headers=headers,
+    )
+    assert response.status_code == 422
+
+    response = await client.post(
+        "/api/v1/couples",
+        json={"title": "   ", "together_since": "2024-02-14"},
+        headers=headers,
+    )
+    assert response.status_code == 422
+
+
+async def test_create_couple_trims_title(client, register, auth_headers):
+    tokens = await register("owner@example.com")
+
+    response = await client.post(
+        "/api/v1/couples",
+        json={"title": "  Us  ", "together_since": "2024-02-14"},
+        headers=auth_headers(tokens),
+    )
+    assert response.status_code == 201
+    assert response.json()["title"] == "Us"
 
 
 async def test_user_cannot_create_two_couples(client, make_couple, auth_headers):
     _, headers, _ = await make_couple("owner@example.com")
 
-    response = await client.post("/api/v1/couples", json={}, headers=headers)
+    response = await client.post(
+        "/api/v1/couples",
+        json={"title": "Us", "together_since": "2024-02-14"},
+        headers=headers,
+    )
     assert response.status_code == 409
     assert response.json()["code"] == "already_in_couple"
 
@@ -42,6 +108,38 @@ async def test_together_since_drives_days_together(client, make_couple, auth_hea
     assert body["days_together"] == 365
     assert body["title"] == "Us"
     assert body["timezone"] == "Europe/Moscow"
+
+
+async def test_wedding_date_can_be_set_and_cleared(client, make_couple, auth_headers):
+    _, headers, _ = await make_couple("owner@example.com")
+
+    response = await client.patch(
+        "/api/v1/couples/me",
+        json={"wedding_date": "2026-08-15"},
+        headers=headers,
+    )
+    assert response.status_code == 200
+    assert response.json()["wedding_date"] == "2026-08-15"
+
+    response = await client.patch(
+        "/api/v1/couples/me",
+        json={"wedding_date": None},
+        headers=headers,
+    )
+    assert response.status_code == 200
+    assert response.json()["wedding_date"] is None
+
+
+async def test_update_rejects_null_required_fields(client, make_couple, auth_headers):
+    _, headers, _ = await make_couple("owner@example.com")
+
+    for field in ("title", "together_since"):
+        response = await client.patch(
+            "/api/v1/couples/me",
+            json={field: None},
+            headers=headers,
+        )
+        assert response.status_code == 422, field
 
 
 async def test_leave_couple_dissolves_it(client, make_couple, auth_headers):

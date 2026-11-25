@@ -83,7 +83,11 @@ async def make_couple(client, register, auth_headers):
     async def _make_couple(email: str = "owner@example.com") -> tuple[dict, dict, dict]:
         tokens = await register(email)
         headers = auth_headers(tokens)
-        response = await client.post("/api/v1/couples", json={}, headers=headers)
+        response = await client.post(
+            "/api/v1/couples",
+            json={"title": "Us", "together_since": "2024-02-14"},
+            headers=headers,
+        )
         assert response.status_code == 201, response.text
         return tokens, headers, response.json()
 

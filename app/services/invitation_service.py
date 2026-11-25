@@ -11,7 +11,7 @@ from sqlalchemy.orm import joinedload
 from app.core.config import get_settings
 from app.core.errors import BadRequest, Conflict, Forbidden, NotFound
 from app.db.base import utcnow
-from app.models.couple import Couple, CoupleMember
+from app.models.couple import Couple, CoupleMember, CoupleRole
 from app.models.invitation import Invitation, InvitationStatus
 from app.models.user import User
 from app.schemas.invitation import InvitationAcceptResponse, InvitationPreview, InvitationRead
@@ -160,7 +160,13 @@ async def accept_invitation(db: AsyncSession, user: User, code: str) -> Invitati
     if await couple_service.count_members(db, invitation.couple_id) >= 2:
         raise Conflict("This couple already has two members", code="couple_is_full")
 
-    db.add(CoupleMember(couple_id=invitation.couple_id, user_id=user.id))
+    db.add(
+        CoupleMember(
+            couple_id=invitation.couple_id,
+            user_id=user.id,
+            role=CoupleRole.INVITEE.value,
+        )
+    )
     invitation.invited_user_id = user.id
     invitation.status = InvitationStatus.ACCEPTED.value
     invitation.responded_at = utcnow()
@@ -171,7 +177,7 @@ async def accept_invitation(db: AsyncSession, user: User, code: str) -> Invitati
         raise Conflict("You are already in a couple", code="already_in_couple") from exc
 
     couple = await couple_service.load_couple(db, invitation.couple_id)
-    return InvitationAcceptResponse(couple=couple_service.to_couple_read(couple))
+    return InvitationAcceptResponse(couple=couple_service.to_couple_read(couple, user.id))
 
 
 async def cancel_invitation(db: AsyncSession, user: User, code: str) -> None:

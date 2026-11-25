@@ -8,12 +8,11 @@ from sqlalchemy.orm import selectinload
 
 from app.core.errors import Conflict, NotFound
 from app.db.base import utcnow
-from app.models.couple import Couple, CoupleMember
+from app.models.couple import Couple, CoupleMember, CoupleRole
 from app.models.invitation import Invitation, InvitationStatus
 from app.models.user import User
 from app.schemas.calendar import CalendarLink
-from app.schemas.couple import CoupleCreate, CoupleRead, CoupleUpdate
-from app.schemas.user import UserShort
+from app.schemas.couple import CoupleCreate, CoupleMemberRead, CoupleRead, CoupleUpdate
 from app.services import note_service
 
 
@@ -23,7 +22,7 @@ def days_together(together_since: date | None) -> int | None:
     return max((date.today() - together_since).days, 0)
 
 
-def to_couple_read(couple: Couple) -> CoupleRead:
+def to_couple_read(couple: Couple, current_user_id: uuid.UUID) -> CoupleRead:
     calendar = None
     if couple.calendar_id and couple.calendar_owner_id:
         calendar = CalendarLink(
@@ -31,17 +30,31 @@ def to_couple_read(couple: Couple) -> CoupleRead:
             summary=couple.calendar_summary,
             owner_id=couple.calendar_owner_id,
         )
+    ordered_members = sorted(couple.members, key=lambda item: item.joined_at)
     members = [
-        UserShort.model_validate(member.user)
-        for member in sorted(couple.members, key=lambda item: item.joined_at)
+        CoupleMemberRead(
+            id=member.user.id,
+            display_name=member.user.display_name,
+            avatar_url=member.user.avatar_url,
+            role=member.role,
+        )
+        for member in ordered_members
     ]
+    membership = next(
+        (member for member in ordered_members if member.user_id == current_user_id),
+        None,
+    )
+    if membership is None:
+        raise NotFound("Couple membership not found", code="couple_not_found")
     return CoupleRead(
         id=couple.id,
         title=couple.title,
         timezone=couple.timezone,
         together_since=couple.together_since,
+        wedding_date=couple.wedding_date,
         days_together=days_together(couple.together_since),
         created_at=couple.created_at,
+        my_role=membership.role,
         members=members,
         calendar=calendar,
     )
@@ -76,23 +89,35 @@ async def create_couple(db: AsyncSession, user: User, payload: CoupleCreate) -> 
         title=payload.title,
         timezone=payload.timezone,
         together_since=payload.together_since,
+        wedding_date=payload.wedding_date,
     )
     db.add(couple)
     await db.flush()
-    db.add(CoupleMember(couple_id=couple.id, user_id=user.id))
+    db.add(
+        CoupleMember(
+            couple_id=couple.id,
+            user_id=user.id,
+            role=CoupleRole.CREATOR.value,
+        )
+    )
     try:
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
         raise Conflict("You are already in a couple", code="already_in_couple") from exc
-    return to_couple_read(await load_couple(db, couple.id))
+    return to_couple_read(await load_couple(db, couple.id), user.id)
 
 
-async def update_couple(db: AsyncSession, couple: Couple, payload: CoupleUpdate) -> CoupleRead:
+async def update_couple(
+    db: AsyncSession,
+    couple: Couple,
+    payload: CoupleUpdate,
+    current_user_id: uuid.UUID,
+) -> CoupleRead:
     for field, value in payload.model_dump(exclude_unset=True).items():
         setattr(couple, field, value)
     await db.commit()
-    return to_couple_read(await load_couple(db, couple.id))
+    return to_couple_read(await load_couple(db, couple.id), current_user_id)
 
 
 async def leave_couple(db: AsyncSession, user: User) -> None:

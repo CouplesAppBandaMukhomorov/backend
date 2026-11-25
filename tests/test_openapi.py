@@ -21,6 +21,7 @@ EXAMPLES_REQUIRED = (
     "UserRead",
     "UserShort",
     "CoupleRead",
+    "CoupleMemberRead",
     "InvitationRead",
     "InvitationPreview",
     "InvitationAcceptResponse",

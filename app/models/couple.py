@@ -1,5 +1,6 @@
 import uuid
 from datetime import date, datetime
+from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from sqlalchemy import Date, DateTime, ForeignKey, String
@@ -11,11 +12,17 @@ if TYPE_CHECKING:
     from app.models.user import User
 
 
+class CoupleRole(StrEnum):
+    CREATOR = "creator"
+    INVITEE = "invitee"
+
+
 class Couple(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "couples"
 
     title: Mapped[str | None] = mapped_column(String(120), nullable=True)
     together_since: Mapped[date | None] = mapped_column(Date, nullable=True)
+    wedding_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     timezone: Mapped[str] = mapped_column(String(64), nullable=False, default="UTC")
     calendar_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     calendar_summary: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -39,6 +46,11 @@ class CoupleMember(Base):
         primary_key=True,
         unique=True,
         index=True,
+    )
+    role: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default=CoupleRole.CREATOR.value,
     )
     joined_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

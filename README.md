@@ -8,8 +8,9 @@ Google Calendar и общие заметки пары.
 - Регистрация и вход по email/паролю, а также вход через Google (`id_token`).
 - JWT access + refresh токены.
 - Пары один-к-одному: создание пары, приглашение по коду, принятие, выход. Оба партнёра
-  имеют полные равные права.
-- `together_since` у пары и вычисляемое `days_together` для фронта.
+  имеют полные равные права, а `role` (`creator` / `invitee`) нужна только для интерфейса.
+- Обязательные `title` и `together_since` у пары, опциональная `wedding_date` и вычисляемое
+  `days_together` для фронта.
 - Подключение Google-аккаунта через OAuth 2.0 (scope календаря, `access_type=offline`).
 - Привязка существующего Google-календаря пары и CRUD событий в нём.
 - Общие заметки пары: создание, чтение, изменение, удаление. Хранятся у нас в PostgreSQL,
@@ -119,9 +120,9 @@ PATCH  /users/me             {display_name?, avatar_url?}
 ### Пара
 
 ```
-POST   /couples              создать пару, создатель становится участником
-GET    /couples/me           пара, участники, together_since, days_together, calendar
-PATCH  /couples/me           {title?, timezone?, together_since?}
+POST   /couples              создать пару: {title, together_since, wedding_date?, timezone?}
+GET    /couples/me           пара, участники с ролями, my_role, свадьба, days_together, calendar
+PATCH  /couples/me           {title?, timezone?, together_since?, wedding_date?}
 DELETE /couples/me           покинуть пару (пустая пара удаляется)
 ```
 
@@ -213,8 +214,11 @@ DELETE /couple/notes/{note_id}        204, безвозвратно
   его Google-аккаунту. Read-only календари отклоняются с `calendar_not_writable`.
 - Если пару покидает партнёр, чей аккаунт владел календарём, привязка снимается: оставшийся
   партнёр не продолжает работать через токен бывшего партнёра.
-- `null` в `display_name` и `timezone` отклоняется (422) — это NOT NULL поля. `title` и
-  `avatar_url` очистить через `null` можно.
+- `title` и `together_since` обязательны при создании пары и не очищаются через `null`
+  (422). `wedding_date` опциональна и очищается через `null`. `null` в `display_name` и
+  `timezone` тоже отклоняется (422) — это NOT NULL поля. `avatar_url` очистить можно.
+- `role` участника (`creator` / `invitee`) хранится в `couple_members`, а `my_role` в ответе
+  показывает роль текущего пользователя. На права это не влияет: у партнёров они равные.
 - Конкурентные принятия одного приглашения сериализуются блокировкой строки пары, поэтому
   третьего участника появиться не может.
 - Заметки принадлежат паре, а не человеку: оба партнёра видят и меняют одни и те же заметки.

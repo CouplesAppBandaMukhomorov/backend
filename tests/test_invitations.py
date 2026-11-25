@@ -19,11 +19,20 @@ async def test_full_invitation_flow(client, make_couple, register, auth_headers)
 
     accepted = await client.post(f"/api/v1/invitations/{code}/accept", headers=partner_headers)
     assert accepted.status_code == 200, accepted.text
-    members = accepted.json()["couple"]["members"]
+    accepted_couple = accepted.json()["couple"]
+    members = accepted_couple["members"]
     assert len(members) == 2
+    assert accepted_couple["my_role"] == "invitee"
+    partner_id = next(
+        member["id"] for member in members if member["id"] != couple["members"][0]["id"]
+    )
+    roles = {member["id"]: member["role"] for member in members}
+    assert roles[couple["members"][0]["id"]] == "creator"
+    assert roles[partner_id] == "invitee"
 
     owner_view = await client.get("/api/v1/couples/me", headers=owner_headers)
     assert len(owner_view.json()["members"]) == 2
+    assert owner_view.json()["my_role"] == "creator"
 
     again = await client.post("/api/v1/invitations", headers=owner_headers)
     assert again.status_code == 409
@@ -52,7 +61,11 @@ async def test_user_in_couple_cannot_accept_another(client, make_couple, registe
     _, owner_headers, _ = await make_couple("owner@example.com")
     taken_tokens = await register("taken@example.com")
     taken_headers = auth_headers(taken_tokens)
-    await client.post("/api/v1/couples", json={}, headers=taken_headers)
+    await client.post(
+        "/api/v1/couples",
+        json={"title": "Taken", "together_since": "2024-02-14"},
+        headers=taken_headers,
+    )
 
     created = await client.post("/api/v1/invitations", headers=owner_headers)
     code = created.json()["code"]

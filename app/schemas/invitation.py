@@ -99,18 +99,22 @@ class InvitationAcceptResponse(BaseModel):
                         "title": "Us",
                         "timezone": "Europe/Moscow",
                         "together_since": "2024-02-14",
+                        "wedding_date": "2026-08-15",
                         "days_together": 972,
                         "created_at": "2026-10-13T11:43:15.622104Z",
+                        "my_role": "invitee",
                         "members": [
                             {
                                 "id": "e9d4fbcc-a250-4b76-a2fc-4dd5fd442fde",
                                 "display_name": "Ann",
                                 "avatar_url": None,
+                                "role": "creator",
                             },
                             {
                                 "id": "d11ff450-74f2-4d6a-a4d2-fedf3dc89210",
                                 "display_name": "Bob",
                                 "avatar_url": None,
+                                "role": "invitee",
                             },
                         ],
                         "calendar": None,
