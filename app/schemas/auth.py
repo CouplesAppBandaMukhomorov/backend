@@ -1,3 +1,5 @@
+from datetime import date
+
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 
@@ -17,6 +19,14 @@ class RegisterRequest(BaseModel):
         max_length=120,
         description="Отображаемое имя, его увидят партнёр и другие пользователи в паре.",
         examples=["Ann"],
+    )
+    birthday: date | None = Field(
+        default=None,
+        description=(
+            "Дата рождения. Необязательна при регистрации: аккаунты через Google и старые "
+            "пользователи могут заполнить её позже через `PATCH /users/me`."
+        ),
+        examples=["1997-05-12"],
     )
 
 

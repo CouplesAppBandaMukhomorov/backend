@@ -1,7 +1,9 @@
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
+
+from app.schemas.questionnaire import CoupleMemberQuestionnaire, SelfQuestionnaire
 
 
 class UserRead(BaseModel):
@@ -14,6 +16,14 @@ class UserRead(BaseModel):
                     "email": "ann@example.com",
                     "display_name": "Ann",
                     "avatar_url": "https://cdn.example.com/avatars/ann.png",
+                    "birthday": "1997-05-12",
+                    "questionnaire": {
+                        "taste_and_preferences": {"favorite_food": "Паста"},
+                        "custom_questions": [],
+                    },
+                    "couple_questionnaire": {
+                        "first_impression": "Показался очень спокойным",
+                    },
                     "created_at": "2026-10-13T11:43:15.622104Z",
                 }
             ]
@@ -26,6 +36,20 @@ class UserRead(BaseModel):
     avatar_url: str | None = Field(
         default=None,
         description="Ссылка на аватар или `null`, если он не задан.",
+    )
+    birthday: date | None = Field(
+        default=None,
+        description="Дата рождения или `null`, если ещё не указана.",
+        examples=["1997-05-12"],
+    )
+    questionnaire: SelfQuestionnaire = Field(
+        description="Анкета о себе: вкусы, характер, здоровье, ценности и быт.",
+    )
+    couple_questionnaire: CoupleMemberQuestionnaire = Field(
+        description=(
+            "Личные ответы на вопросы анкеты пары, где каждый пишет своё: первое "
+            "впечатление, ценности, идеальный вечер и проявления заботы."
+        ),
     )
     created_at: datetime = Field(description="Момент регистрации.")
 
@@ -56,7 +80,13 @@ class UserUpdate(BaseModel):
     model_config = ConfigDict(
         json_schema_extra={
             "examples": [
-                {"display_name": "Ann Cooper"},
+                {"display_name": "Ann Cooper", "birthday": "1997-05-12"},
+                {
+                    "questionnaire": {
+                        "taste_and_preferences": {"favorite_food": "Паста"},
+                    }
+                },
+                {"couple_questionnaire": {"first_impression": "Показался спокойным"}},
                 {"avatar_url": None},
             ]
         }
@@ -80,6 +110,28 @@ class UserUpdate(BaseModel):
             "Если поля нет в теле, оно не изменится."
         ),
         examples=["https://cdn.example.com/avatars/ann.png"],
+    )
+    birthday: date | None = Field(
+        default=None,
+        description=(
+            "Дата рождения. Передайте `null`, чтобы очистить. Если поля нет в теле, "
+            "оно не изменится."
+        ),
+        examples=["1997-05-12"],
+    )
+    questionnaire: SelfQuestionnaire | None = Field(
+        default=None,
+        description=(
+            "Анкета о себе. Меняются только переданные поля. Передайте `null`, чтобы "
+            "очистить анкету целиком."
+        ),
+    )
+    couple_questionnaire: CoupleMemberQuestionnaire | None = Field(
+        default=None,
+        description=(
+            "Личные ответы на вопросы анкеты пары. Меняются только переданные поля. "
+            "Передайте `null`, чтобы очистить их целиком."
+        ),
     )
 
     @model_validator(mode="after")

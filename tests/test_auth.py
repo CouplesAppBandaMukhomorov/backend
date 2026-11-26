@@ -116,6 +116,106 @@ async def test_update_profile_allows_clearing_avatar(client, register, auth_head
     assert cleared.json()["avatar_url"] is None
 
 
+async def test_register_accepts_birthday(client, register, auth_headers):
+    tokens = await register("alice@example.com", birthday="1997-05-12")
+
+    response = await client.get("/api/v1/users/me", headers=auth_headers(tokens))
+    assert response.status_code == 200
+    assert response.json()["birthday"] == "1997-05-12"
+    assert response.json()["questionnaire"]["custom_questions"] == []
+    assert response.json()["couple_questionnaire"]["first_impression"] is None
+
+
+async def test_update_profile_sets_and_clears_birthday(client, register, auth_headers):
+    tokens = await register("alice@example.com")
+    headers = auth_headers(tokens)
+
+    filled = await client.patch(
+        "/api/v1/users/me",
+        json={"birthday": "1997-05-12"},
+        headers=headers,
+    )
+    assert filled.status_code == 200
+    assert filled.json()["birthday"] == "1997-05-12"
+
+    cleared = await client.patch(
+        "/api/v1/users/me",
+        json={"birthday": None},
+        headers=headers,
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["birthday"] is None
+
+
+async def test_update_profile_merges_self_questionnaire(client, register, auth_headers):
+    tokens = await register("alice@example.com")
+    headers = auth_headers(tokens)
+
+    first = await client.patch(
+        "/api/v1/users/me",
+        json={
+            "questionnaire": {
+                "taste_and_preferences": {"favorite_food": "Паста"},
+                "custom_questions": [
+                    {"question": "Наша песня?", "answer": "«Yellow»"},
+                ],
+            }
+        },
+        headers=headers,
+    )
+    assert first.status_code == 200
+    body = first.json()["questionnaire"]
+    assert body["taste_and_preferences"]["favorite_food"] == "Паста"
+    assert body["custom_questions"][0]["answer"] == "«Yellow»"
+
+    second = await client.patch(
+        "/api/v1/users/me",
+        json={"questionnaire": {"taste_and_preferences": {"favorite_drink": "Флэт уайт"}}},
+        headers=headers,
+    )
+    assert second.status_code == 200
+    questionnaire = second.json()["questionnaire"]
+    assert questionnaire["taste_and_preferences"]["favorite_food"] == "Паста"
+    assert questionnaire["taste_and_preferences"]["favorite_drink"] == "Флэт уайт"
+    assert len(questionnaire["custom_questions"]) == 1
+
+    cleared = await client.patch(
+        "/api/v1/users/me",
+        json={"questionnaire": None},
+        headers=headers,
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["questionnaire"]["taste_and_preferences"]["favorite_food"] is None
+
+
+async def test_update_profile_updates_couple_questionnaire(client, register, auth_headers):
+    tokens = await register("alice@example.com")
+    headers = auth_headers(tokens)
+
+    response = await client.patch(
+        "/api/v1/users/me",
+        json={
+            "couple_questionnaire": {
+                "first_impression": "Показался очень спокойным",
+                "my_ideal_evening": "Ужин дома и настольные игры",
+            }
+        },
+        headers=headers,
+    )
+    assert response.status_code == 200
+    couple_questionnaire = response.json()["couple_questionnaire"]
+    assert couple_questionnaire["first_impression"] == "Показался очень спокойным"
+    assert couple_questionnaire["my_ideal_evening"] == "Ужин дома и настольные игры"
+
+    cleared = await client.patch(
+        "/api/v1/users/me",
+        json={"couple_questionnaire": None},
+        headers=headers,
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["couple_questionnaire"]["first_impression"] is None
+
+
 async def test_google_login_creates_user(client):
     with respx.mock(assert_all_called=False) as router:
         router.get("https://oauth2.googleapis.com/tokeninfo").mock(

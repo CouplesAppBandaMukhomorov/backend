@@ -39,6 +39,64 @@ async def test_full_invitation_flow(client, make_couple, register, auth_headers)
     assert again.json()["code"] == "couple_is_full"
 
 
+async def test_couple_read_returns_both_profiles_and_questionnaires(
+    client, make_couple, register, auth_headers
+):
+    _, owner_headers, couple = await make_couple("owner@example.com")
+    owner_id = couple["members"][0]["id"]
+
+    await client.patch(
+        "/api/v1/users/me",
+        json={
+            "birthday": "1997-05-12",
+            "questionnaire": {
+                "taste_and_preferences": {"favorite_food": "Паста"},
+            },
+        },
+        headers=owner_headers,
+    )
+    await client.patch(
+        "/api/v1/couples/me",
+        json={"questionnaire": {"how_we_met": "Познакомились на выставке"}},
+        headers=owner_headers,
+    )
+
+    partner_tokens = await register("partner@example.com", birthday="1995-08-03")
+    partner_headers = auth_headers(partner_tokens)
+    partner_me = await client.get("/api/v1/users/me", headers=partner_headers)
+    partner_id = partner_me.json()["id"]
+    await client.patch(
+        "/api/v1/users/me",
+        json={
+            "couple_questionnaire": {
+                "first_impression": "Показалась очень внимательной",
+            }
+        },
+        headers=partner_headers,
+    )
+
+    created = await client.post("/api/v1/invitations", headers=owner_headers)
+    code = created.json()["code"]
+    accepted = await client.post(f"/api/v1/invitations/{code}/accept", headers=partner_headers)
+    assert accepted.status_code == 200, accepted.text
+
+    response = await client.get("/api/v1/couples/me", headers=owner_headers)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["questionnaire"]["how_we_met"] == "Познакомились на выставке"
+
+    members = {member["id"]: member for member in body["members"]}
+    assert members[owner_id]["email"] == "owner@example.com"
+    assert members[owner_id]["birthday"] == "1997-05-12"
+    assert members[owner_id]["questionnaire"]["taste_and_preferences"]["favorite_food"] == "Паста"
+    assert members[partner_id]["email"] == "partner@example.com"
+    assert members[partner_id]["birthday"] == "1995-08-03"
+    assert (
+        members[partner_id]["couple_questionnaire"]["first_impression"]
+        == "Показалась очень внимательной"
+    )
+
+
 async def test_invitation_requires_couple(client, register, auth_headers):
     tokens = await register("lonely@example.com")
 

@@ -142,6 +142,45 @@ async def test_update_rejects_null_required_fields(client, make_couple, auth_hea
         assert response.status_code == 422, field
 
 
+async def test_couple_questionnaire_is_merged_and_cleared(client, make_couple, auth_headers):
+    _, headers, _ = await make_couple("owner@example.com")
+
+    first = await client.patch(
+        "/api/v1/couples/me",
+        json={
+            "questionnaire": {
+                "how_we_met": "Познакомились на выставке",
+                "custom_questions": [
+                    {"question": "Наша песня?", "answer": "«Yellow»"},
+                ],
+            }
+        },
+        headers=headers,
+    )
+    assert first.status_code == 200
+    questionnaire = first.json()["questionnaire"]
+    assert questionnaire["how_we_met"] == "Познакомились на выставке"
+    assert questionnaire["custom_questions"][0]["answer"] == "«Yellow»"
+
+    second = await client.patch(
+        "/api/v1/couples/me",
+        json={"questionnaire": {"traditions": "Пятничный ужин вместе"}},
+        headers=headers,
+    )
+    assert second.status_code == 200
+    questionnaire = second.json()["questionnaire"]
+    assert questionnaire["how_we_met"] == "Познакомились на выставке"
+    assert questionnaire["traditions"] == "Пятничный ужин вместе"
+
+    cleared = await client.patch(
+        "/api/v1/couples/me",
+        json={"questionnaire": None},
+        headers=headers,
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["questionnaire"]["how_we_met"] is None
+
+
 async def test_leave_couple_dissolves_it(client, make_couple, auth_headers):
     _, headers, _ = await make_couple("owner@example.com")
 

@@ -3,7 +3,7 @@ from datetime import date, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Date, DateTime, ForeignKey, String
+from sqlalchemy import JSON, Date, DateTime, ForeignKey, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin, utcnow
@@ -23,6 +23,7 @@ class Couple(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     title: Mapped[str | None] = mapped_column(String(120), nullable=True)
     together_since: Mapped[date | None] = mapped_column(Date, nullable=True)
     wedding_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    questionnaire: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     timezone: Mapped[str] = mapped_column(String(64), nullable=False, default="UTC")
     calendar_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     calendar_summary: Mapped[str | None] = mapped_column(String(255), nullable=True)

@@ -3,10 +3,15 @@ from datetime import date as DateType
 from datetime import datetime as DateTimeType
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints, model_validator
 
 from app.models.couple import CoupleRole
 from app.schemas.calendar import CalendarLink
+from app.schemas.questionnaire import (
+    CoupleMemberQuestionnaire,
+    CoupleQuestionnaire,
+    SelfQuestionnaire,
+)
 from app.schemas.user import UserShort
 
 CoupleTitle = Annotated[
@@ -73,6 +78,12 @@ class CoupleUpdate(BaseModel):
             "examples": [
                 {"together_since": "2024-02-14", "timezone": "Europe/Moscow"},
                 {"title": "Our story", "wedding_date": "2026-08-15"},
+                {
+                    "questionnaire": {
+                        "how_we_met": "Познакомились на выставке",
+                        "traditions": "Пятничный ужин вместе",
+                    }
+                },
             ]
         }
     )
@@ -108,6 +119,13 @@ class CoupleUpdate(BaseModel):
         description="Новая дата свадьбы. Передайте `null`, чтобы очистить.",
         examples=["2026-08-15"],
     )
+    questionnaire: CoupleQuestionnaire | None = Field(
+        default=None,
+        description=(
+            "Общая анкета пары. Меняются только переданные поля. Передайте `null`, "
+            "чтобы очистить анкету целиком."
+        ),
+    )
 
     @model_validator(mode="after")
     def reject_null_required_fields(self) -> "CoupleUpdate":
@@ -127,6 +145,15 @@ class CoupleMemberRead(UserShort):
                     "display_name": "Ann",
                     "avatar_url": None,
                     "role": "creator",
+                    "email": "ann@example.com",
+                    "birthday": "1997-05-12",
+                    "questionnaire": {
+                        "taste_and_preferences": {"favorite_food": "Паста"},
+                        "custom_questions": [],
+                    },
+                    "couple_questionnaire": {
+                        "first_impression": "Показался очень спокойным",
+                    },
                 }
             ]
         }
@@ -138,6 +165,18 @@ class CoupleMemberRead(UserShort):
             "приглашению. На права не влияет, нужна для отображения."
         ),
         examples=["creator"],
+    )
+    email: EmailStr = Field(description="Email участника.")
+    birthday: DateType | None = Field(
+        default=None,
+        description="Дата рождения участника или `null`, если она не указана.",
+        examples=["1997-05-12"],
+    )
+    questionnaire: SelfQuestionnaire = Field(
+        description="Анкета о себе, заполненная участником.",
+    )
+    couple_questionnaire: CoupleMemberQuestionnaire = Field(
+        description="Личные ответы участника на вопросы анкеты пары.",
     )
 
 
@@ -154,18 +193,42 @@ class CoupleRead(BaseModel):
                     "days_together": 972,
                     "created_at": "2026-10-13T11:43:15.622104Z",
                     "my_role": "creator",
+                    "questionnaire": {
+                        "how_we_met": "Познакомились на выставке",
+                        "custom_questions": [],
+                    },
                     "members": [
                         {
                             "id": "e9d4fbcc-a250-4b76-a2fc-4dd5fd442fde",
                             "display_name": "Ann",
                             "avatar_url": None,
                             "role": "creator",
+                            "email": "ann@example.com",
+                            "birthday": "1997-05-12",
+                            "questionnaire": {
+                                "taste_and_preferences": {"favorite_food": "Паста"},
+                                "custom_questions": [],
+                            },
+                            "couple_questionnaire": {
+                                "first_impression": "Показался очень спокойным",
+                            },
                         },
                         {
                             "id": "d11ff450-74f2-4d6a-a4d2-fedf3dc89210",
                             "display_name": "Bob",
                             "avatar_url": None,
                             "role": "invitee",
+                            "email": "bob@example.com",
+                            "birthday": "1995-08-03",
+                            "questionnaire": {
+                                "character_and_communication": {
+                                    "love_language": "Время"
+                                },
+                                "custom_questions": [],
+                            },
+                            "couple_questionnaire": {
+                                "first_impression": "Показалась очень внимательной",
+                            },
                         },
                     ],
                     "calendar": {
@@ -196,6 +259,9 @@ class CoupleRead(BaseModel):
         description="Дата свадьбы или `null`, если она ещё не назначена.",
         examples=["2026-08-15"],
     )
+    questionnaire: CoupleQuestionnaire = Field(
+        description="Общая анкета пары: история, традиции и правила общения.",
+    )
     days_together: int | None = Field(
         default=None,
         description=(
@@ -213,8 +279,11 @@ class CoupleRead(BaseModel):
         examples=["creator"],
     )
     members: list[CoupleMemberRead] = Field(
-        description="Участники пары: один, пока партнёр не принял приглашение, затем два. "
-        "Отсортированы по времени вступления, у каждого есть роль.",
+        description=(
+            "Участники пары: один, пока партнёр не принял приглашение, затем два. "
+            "Отсортированы по времени вступления. У каждого есть роль, email, дата рождения "
+            "и обе анкеты."
+        ),
     )
     calendar: CalendarLink | None = Field(
         default=None,

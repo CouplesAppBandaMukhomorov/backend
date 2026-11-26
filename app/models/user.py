@@ -1,6 +1,7 @@
+from datetime import date
 from typing import TYPE_CHECKING
 
-from sqlalchemy import String
+from sqlalchemy import JSON, Date, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -18,6 +19,9 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     google_sub: Mapped[str | None] = mapped_column(String(255), unique=True, index=True, nullable=True)
     display_name: Mapped[str] = mapped_column(String(120), nullable=False)
     avatar_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    birthday: Mapped[date | None] = mapped_column(Date, nullable=True)
+    questionnaire: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    couple_questionnaire: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
 
     membership: Mapped["CoupleMember | None"] = relationship(back_populates="user", uselist=False)
     credential: Mapped["GoogleCredential | None"] = relationship(back_populates="user", uselist=False)

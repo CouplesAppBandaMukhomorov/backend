@@ -103,18 +103,44 @@ class InvitationAcceptResponse(BaseModel):
                         "days_together": 972,
                         "created_at": "2026-10-13T11:43:15.622104Z",
                         "my_role": "invitee",
+                        "questionnaire": {
+                            "how_we_met": "Познакомились на выставке",
+                            "custom_questions": [],
+                        },
                         "members": [
                             {
                                 "id": "e9d4fbcc-a250-4b76-a2fc-4dd5fd442fde",
                                 "display_name": "Ann",
                                 "avatar_url": None,
                                 "role": "creator",
+                                "email": "ann@example.com",
+                                "birthday": "1997-05-12",
+                                "questionnaire": {
+                                    "taste_and_preferences": {
+                                        "favorite_food": "Паста"
+                                    },
+                                    "custom_questions": [],
+                                },
+                                "couple_questionnaire": {
+                                    "first_impression": "Показался очень спокойным",
+                                },
                             },
                             {
                                 "id": "d11ff450-74f2-4d6a-a4d2-fedf3dc89210",
                                 "display_name": "Bob",
                                 "avatar_url": None,
                                 "role": "invitee",
+                                "email": "bob@example.com",
+                                "birthday": "1995-08-03",
+                                "questionnaire": {
+                                    "character_and_communication": {
+                                        "love_language": "Время"
+                                    },
+                                    "custom_questions": [],
+                                },
+                                "couple_questionnaire": {
+                                    "first_impression": "Показалась очень внимательной",
+                                },
                             },
                         ],
                         "calendar": None,

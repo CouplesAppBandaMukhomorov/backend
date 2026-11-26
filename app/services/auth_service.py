@@ -39,6 +39,7 @@ async def register(db: AsyncSession, payload: RegisterRequest) -> TokenPair:
         email=payload.email.lower(),
         password_hash=hash_password(payload.password),
         display_name=payload.display_name.strip(),
+        birthday=payload.birthday,
     )
     db.add(user)
     await db.commit()

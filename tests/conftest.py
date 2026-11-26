@@ -67,11 +67,12 @@ async def register(client):
         email: str,
         password: str = PASSWORD,
         display_name: str = "Test User",
+        birthday: str | None = None,
     ) -> dict:
-        response = await client.post(
-            "/api/v1/auth/register",
-            json={"email": email, "password": password, "display_name": display_name},
-        )
+        payload = {"email": email, "password": password, "display_name": display_name}
+        if birthday is not None:
+            payload["birthday"] = birthday
+        response = await client.post("/api/v1/auth/register", json=payload)
         assert response.status_code == 201, response.text
         return response.json()
 

@@ -13,7 +13,12 @@ from app.models.invitation import Invitation, InvitationStatus
 from app.models.user import User
 from app.schemas.calendar import CalendarLink
 from app.schemas.couple import CoupleCreate, CoupleMemberRead, CoupleRead, CoupleUpdate
-from app.services import note_service
+from app.schemas.questionnaire import (
+    CoupleMemberQuestionnaire,
+    CoupleQuestionnaire,
+    SelfQuestionnaire,
+)
+from app.services import note_service, questionnaire_service
 
 
 def days_together(together_since: date | None) -> int | None:
@@ -37,6 +42,12 @@ def to_couple_read(couple: Couple, current_user_id: uuid.UUID) -> CoupleRead:
             display_name=member.user.display_name,
             avatar_url=member.user.avatar_url,
             role=member.role,
+            email=member.user.email,
+            birthday=member.user.birthday,
+            questionnaire=SelfQuestionnaire.model_validate(member.user.questionnaire or {}),
+            couple_questionnaire=CoupleMemberQuestionnaire.model_validate(
+                member.user.couple_questionnaire or {}
+            ),
         )
         for member in ordered_members
     ]
@@ -52,6 +63,7 @@ def to_couple_read(couple: Couple, current_user_id: uuid.UUID) -> CoupleRead:
         timezone=couple.timezone,
         together_since=couple.together_since,
         wedding_date=couple.wedding_date,
+        questionnaire=CoupleQuestionnaire.model_validate(couple.questionnaire or {}),
         days_together=days_together(couple.together_since),
         created_at=couple.created_at,
         my_role=membership.role,
@@ -114,8 +126,16 @@ async def update_couple(
     payload: CoupleUpdate,
     current_user_id: uuid.UUID,
 ) -> CoupleRead:
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    changes = payload.model_dump(exclude_unset=True)
+    questionnaire = changes.pop("questionnaire", None)
+    for field, value in changes.items():
         setattr(couple, field, value)
+    if "questionnaire" in payload.model_fields_set:
+        couple.questionnaire = (
+            {}
+            if questionnaire is None
+            else questionnaire_service.merge_documents(couple.questionnaire, questionnaire)
+        )
     await db.commit()
     return to_couple_read(await load_couple(db, couple.id), current_user_id)
 

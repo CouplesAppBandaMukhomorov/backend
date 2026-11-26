@@ -11,6 +11,8 @@ Google Calendar и общие заметки пары.
   имеют полные равные права, а `role` (`creator` / `invitee`) нужна только для интерфейса.
 - Обязательные `title` и `together_since` у пары, опциональная `wedding_date` и вычисляемое
   `days_together` для фронта.
+- Дата рождения пользователя и анкеты: «Анкета о себе», личные ответы на вопросы анкеты пары
+  и общая анкета пары.
 - Подключение Google-аккаунта через OAuth 2.0 (scope календаря, `access_type=offline`).
 - Привязка существующего Google-календаря пары и CRUD событий в нём.
 - Общие заметки пары: создание, чтение, изменение, удаление. Хранятся у нас в PostgreSQL,
@@ -104,7 +106,7 @@ uvicorn app.main:app --reload
 ### Auth
 
 ```
-POST   /auth/register        {email, password, display_name} -> {access_token, refresh_token, ...}
+POST   /auth/register        {email, password, display_name, birthday?} -> {access_token, refresh_token, ...}
 POST   /auth/login           {email, password}
 POST   /auth/google          {id_token}
 POST   /auth/refresh         {refresh_token}
@@ -114,15 +116,18 @@ POST   /auth/refresh         {refresh_token}
 
 ```
 GET    /users/me
-PATCH  /users/me             {display_name?, avatar_url?}
+PATCH  /users/me             {display_name?, avatar_url?, birthday?, questionnaire?, couple_questionnaire?}
 ```
+
+`questionnaire` — анкета о себе, `couple_questionnaire` — личные ответы на вопросы анкеты
+пары. Оба обновляются частично, `null` очищает анкету целиком.
 
 ### Пара
 
 ```
 POST   /couples              создать пару: {title, together_since, wedding_date?, timezone?}
-GET    /couples/me           пара, участники с ролями, my_role, свадьба, days_together, calendar
-PATCH  /couples/me           {title?, timezone?, together_since?, wedding_date?}
+GET    /couples/me           пара, участники с профилями и анкетами, общая анкета, calendar
+PATCH  /couples/me           {title?, timezone?, together_since?, wedding_date?, questionnaire?}
 DELETE /couples/me           покинуть пару (пустая пара удаляется)
 ```
 
@@ -219,6 +224,11 @@ DELETE /couple/notes/{note_id}        204, безвозвратно
   `timezone` тоже отклоняется (422) — это NOT NULL поля. `avatar_url` очистить можно.
 - `role` участника (`creator` / `invitee`) хранится в `couple_members`, а `my_role` в ответе
   показывает роль текущего пользователя. На права это не влияет: у партнёров они равные.
+- `birthday` необязателен при регистрации: аккаунты через Google и старые пользователи могут
+  заполнить его позже. В `GET /couples/me` у каждого участника есть email, дата рождения и
+  анкеты, поэтому профиль партнёра доступен без отдельного запроса.
+- Анкеты хранятся как JSON-документы, но API описывает каждое поле явно. `PATCH` меняет только
+  переданные поля, `custom_questions` заменяется списком целиком, а `null` очищает анкету.
 - Конкурентные принятия одного приглашения сериализуются блокировкой строки пары, поэтому
   третьего участника появиться не может.
 - Заметки принадлежат паре, а не человеку: оба партнёра видят и меняют одни и те же заметки.

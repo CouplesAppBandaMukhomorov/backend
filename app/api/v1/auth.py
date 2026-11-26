@@ -41,6 +41,7 @@ async def register(
                         "email": "ann@example.com",
                         "password": "supersecret",
                         "display_name": "Ann",
+                        "birthday": "1997-05-12",
                     },
                 }
             }
