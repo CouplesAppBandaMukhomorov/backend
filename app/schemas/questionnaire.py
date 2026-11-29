@@ -1,4 +1,4 @@
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 ANSWER_MAX_LENGTH = 5000
 CUSTOM_QUESTION_MAX_LENGTH = 500
@@ -40,14 +40,33 @@ class SelfQuestionnaireTasteAndPreferences(BaseModel):
     favorite_sweets: str | None = Field(
         default=None,
         max_length=ANSWER_MAX_LENGTH,
-        description="Любимые сладости, фрукты и ягоды.",
-        examples=["Малина и тёмный шоколад"],
+        description="Любимые сладости.",
+        examples=["Тёмный шоколад"],
     )
-    favorite_color_smell_flowers: str | None = Field(
+    favorite_fruits_and_berries: str | None = Field(
         default=None,
         max_length=ANSWER_MAX_LENGTH,
-        description="Любимый цвет, запах и цветы.",
-        examples=["Синий, сандал, пионы"],
+        description="Любимые фрукты и ягоды.",
+        examples=["Персики и малина"],
+    )
+    favorite_color: str | None = Field(
+        default=None,
+        max_length=ANSWER_MAX_LENGTH,
+        validation_alias=AliasChoices("favorite_color", "favorite_color_smell_flowers"),
+        description="Любимый цвет.",
+        examples=["Синий"],
+    )
+    favorite_smell: str | None = Field(
+        default=None,
+        max_length=ANSWER_MAX_LENGTH,
+        description="Любимый запах.",
+        examples=["Сандал"],
+    )
+    favorite_flowers: str | None = Field(
+        default=None,
+        max_length=ANSWER_MAX_LENGTH,
+        description="Любимые цветы.",
+        examples=["Пионы"],
     )
     dislikes: str | None = Field(
         default=None,
@@ -61,17 +80,31 @@ class SelfQuestionnaireTasteAndPreferences(BaseModel):
         description="Любимый напиток: кофе, чай, алкоголь или безалкогольный.",
         examples=["Флэт уайт"],
     )
-    favorite_movies_series: str | None = Field(
+    favorite_movies: str | None = Field(
         default=None,
         max_length=ANSWER_MAX_LENGTH,
-        description="Любимые фильмы и сериалы.",
-        examples=["«Амели», «Офис»"],
+        validation_alias=AliasChoices("favorite_movies", "favorite_movies_series"),
+        description="Любимые фильмы.",
+        examples=["«Амели»"],
     )
-    favorite_music: str | None = Field(
+    favorite_series: str | None = Field(
         default=None,
         max_length=ANSWER_MAX_LENGTH,
-        description="Любимый исполнитель, группа или песня.",
+        description="Любимые сериалы.",
+        examples=["«Офис»"],
+    )
+    favorite_singer_and_band: str | None = Field(
+        default=None,
+        max_length=ANSWER_MAX_LENGTH,
+        validation_alias=AliasChoices("favorite_singer_and_band", "favorite_music"),
+        description="Любимый певец и группа.",
         examples=["Radiohead"],
+    )
+    favorite_song: str | None = Field(
+        default=None,
+        max_length=ANSWER_MAX_LENGTH,
+        description="Любимая песня.",
+        examples=["«No Surprises»"],
     )
     favorite_activities: str | None = Field(
         default=None,
@@ -79,11 +112,18 @@ class SelfQuestionnaireTasteAndPreferences(BaseModel):
         description="Любимые активности и хобби.",
         examples=["Готовить и кататься на велосипеде"],
     )
-    clothing_sizes: str | None = Field(
+    shoe_size: str | None = Field(
         default=None,
         max_length=ANSWER_MAX_LENGTH,
-        description="Размер ноги и одежды.",
-        examples=["Одежда M, обувь 38"],
+        validation_alias=AliasChoices("shoe_size", "clothing_sizes"),
+        description="Размер ноги.",
+        examples=["38"],
+    )
+    clothing_size: str | None = Field(
+        default=None,
+        max_length=ANSWER_MAX_LENGTH,
+        description="Размер одежды.",
+        examples=["M"],
     )
     favorite_leisure_locations: str | None = Field(
         default=None,

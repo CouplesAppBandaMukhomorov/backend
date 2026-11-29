@@ -1,7 +1,10 @@
+import uuid
+
 import httpx
 import pytest
 import respx
 
+from app.models.user import User
 from tests.conftest import GOOGLE_CLIENT_ID, PASSWORD
 
 
@@ -186,6 +189,57 @@ async def test_update_profile_merges_self_questionnaire(client, register, auth_h
     )
     assert cleared.status_code == 200
     assert cleared.json()["questionnaire"]["taste_and_preferences"]["favorite_food"] is None
+
+
+async def test_profile_reads_and_updates_split_taste_answers(client, make_couple, session_factory):
+    _, headers, couple = await make_couple()
+    user_id = uuid.UUID(couple["members"][0]["id"])
+    legacy_answers = {
+        "favorite_sweets": "Малина и тёмный шоколад",
+        "favorite_color_smell_flowers": "Синий, сандал, пионы",
+        "favorite_movies_series": "«Амели», «Офис»",
+        "favorite_music": "Radiohead, «No Surprises»",
+        "clothing_sizes": "Одежда M, обувь 38",
+    }
+    async with session_factory() as session:
+        user = await session.get(User, user_id)
+        user.questionnaire = {"taste_and_preferences": legacy_answers}
+        await session.commit()
+
+    response = await client.get("/api/v1/users/me", headers=headers)
+    assert response.status_code == 200
+    answers = response.json()["questionnaire"]["taste_and_preferences"]
+    assert answers["favorite_sweets"] == legacy_answers["favorite_sweets"]
+    assert answers["favorite_color"] == legacy_answers["favorite_color_smell_flowers"]
+    assert answers["favorite_movies"] == legacy_answers["favorite_movies_series"]
+    assert answers["favorite_singer_and_band"] == legacy_answers["favorite_music"]
+    assert answers["shoe_size"] == legacy_answers["clothing_sizes"]
+
+    patch = {
+        "favorite_fruits_and_berries": "Персики и малина",
+        "favorite_color": None,
+        "favorite_smell": "Сандал",
+        "favorite_flowers": "Пионы",
+        "favorite_series": "«Офис»",
+        "favorite_song": "«No Surprises»",
+        "clothing_size": "M",
+    }
+    for field in patch.keys() - {"favorite_color"}:
+        assert answers[field] is None
+
+    updated = await client.patch(
+        "/api/v1/users/me",
+        json={"questionnaire": {"taste_and_preferences": patch}},
+        headers=headers,
+    )
+    assert updated.status_code == 200
+    expected = answers | patch
+    assert updated.json()["questionnaire"]["taste_and_preferences"] == expected
+
+    couple_response = await client.get("/api/v1/couples/me", headers=headers)
+    assert couple_response.status_code == 200
+    questionnaire = couple_response.json()["members"][0]["questionnaire"]
+    assert questionnaire["taste_and_preferences"] == expected
 
 
 async def test_update_profile_updates_couple_questionnaire(client, register, auth_headers):

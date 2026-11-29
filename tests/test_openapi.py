@@ -145,6 +145,27 @@ def test_key_schemas_have_examples(spec):
         assert schema.get("examples") or schema.get("example"), f"{name} без примеров"
 
 
+def test_self_questionnaire_documents_split_taste_fields(spec):
+    schemas = spec["components"]["schemas"]
+    properties = schemas["SelfQuestionnaireTasteAndPreferences"]["properties"]
+    assert {
+        "favorite_sweets",
+        "favorite_fruits_and_berries",
+        "favorite_color",
+        "favorite_smell",
+        "favorite_flowers",
+        "favorite_movies",
+        "favorite_series",
+        "favorite_singer_and_band",
+        "favorite_song",
+        "shoe_size",
+        "clothing_size",
+    } <= properties.keys()
+    assert {
+        "favorite_color_smell_flowers", "favorite_movies_series", "favorite_music", "clothing_sizes"
+    }.isdisjoint(properties)
+
+
 @pytest.mark.parametrize("name", ["EventCreate", "EventRead", "ErrorResponse"])
 def test_examples_are_json_serializable(spec, name):
     json.dumps(spec["components"]["schemas"][name]["examples"], ensure_ascii=False)
