@@ -13,6 +13,7 @@ ERROR_CODES: dict[str, tuple[int, str]] = {
     "not_inviter": (403, "Отменить приглашение может только тот, кто его создал."),
     "google_access_denied": (403, "Google отказал в доступе: права отозваны пользователем или недостаточны для операции."),
     "invalid_google_token": (400, "Google `id_token` недействителен, истёк или выдан для другого приложения."),
+    "invalid_current_password": (400, "Текущий пароль неверен или у аккаунта нет пароля."),
     "google_email_not_verified": (400, "Email в Google-аккаунте не подтверждён, вход отклонён."),
     "cannot_accept_own_invitation": (400, "Нельзя принять собственное приглашение."),
     "calendar_not_available": (400, "Календарь недоступен подключённому Google-аккаунту."),

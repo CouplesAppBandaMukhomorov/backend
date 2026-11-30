@@ -1,10 +1,10 @@
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.errors import Conflict, Unauthorized
+from app.core.errors import BadRequest, Conflict, Unauthorized
 from app.core.security import (
     REFRESH_TOKEN_TYPE,
     create_access_token,
@@ -54,6 +54,19 @@ async def login(db: AsyncSession, payload: LoginRequest) -> TokenPair:
     if not verify_password(payload.password, user.password_hash):
         raise Unauthorized("Invalid email or password", code="invalid_credentials")
     return issue_tokens(user)
+
+
+async def change_password(
+    db: AsyncSession, user: User, current_password: str, new_password: str
+) -> None:
+    current_hash = user.password_hash
+    if current_hash is None or not verify_password(current_password, current_hash):
+        raise BadRequest("Invalid current password", code="invalid_current_password")
+    statement = update(User).where(User.id == user.id, User.password_hash == current_hash)
+    result = await db.execute(statement.values(password_hash=hash_password(new_password)).returning(User.id))
+    if result.scalar_one_or_none() is None:
+        raise BadRequest("Invalid current password", code="invalid_current_password")
+    await db.commit()
 
 
 async def login_with_google(db: AsyncSession, id_token: str) -> TokenPair:

@@ -4,10 +4,11 @@ from fastapi import APIRouter, Body, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
+from app.api.openapi import error_response
 from app.db.session import get_db
 from app.models.user import User
-from app.schemas.user import UserRead, UserUpdate
-from app.services import questionnaire_service
+from app.schemas.user import PasswordChangeRequest, UserRead, UserUpdate
+from app.services import auth_service, questionnaire_service
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -99,3 +100,23 @@ async def update_me(
     await db.commit()
     await db.refresh(user)
     return UserRead.model_validate(user)
+
+
+@router.patch(
+    "/me/password",
+    status_code=204,
+    summary="Сменить пароль своего аккаунта",
+    description="Проверяет текущий пароль и сохраняет новый пароль длиной от 8 до 128 символов.",
+    responses={400: error_response("Неверный или отсутствующий пароль. Код `invalid_current_password`.")},
+)
+async def change_my_password(
+    payload: Annotated[
+        PasswordChangeRequest,
+        Body(openapi_examples={
+            "basic": {"value": {"current_password": "old-pass", "new_password": "new-pass"}},
+        }),
+    ],
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    await auth_service.change_password(db, user, payload.current_password, payload.new_password)

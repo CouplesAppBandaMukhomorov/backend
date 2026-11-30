@@ -117,6 +117,7 @@ POST   /auth/refresh         {refresh_token}
 ```
 GET    /users/me
 PATCH  /users/me             {display_name?, avatar_url?, birthday?, questionnaire?, couple_questionnaire?}
+PATCH  /users/me/password    {current_password, new_password} -> 204
 ```
 
 `questionnaire` — анкета о себе, `couple_questionnaire` — личные ответы на вопросы анкеты

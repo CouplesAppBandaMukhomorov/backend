@@ -6,6 +6,11 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 from app.schemas.questionnaire import CoupleMemberQuestionnaire, SelfQuestionnaire
 
 
+class PasswordChangeRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128, description="Текущий пароль.")
+    new_password: str = Field(min_length=8, max_length=128, description="Новый пароль.")
+
+
 class UserRead(BaseModel):
     model_config = ConfigDict(
         from_attributes=True,
