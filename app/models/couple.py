@@ -58,6 +58,7 @@ class CoupleMember(Base):
         nullable=False,
         default=utcnow,
     )
+    questionnaire: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
 
     couple: Mapped[Couple] = relationship(back_populates="members")
     user: Mapped["User"] = relationship(back_populates="membership")

@@ -1,4 +1,6 @@
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from typing import Any
+
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 ANSWER_MAX_LENGTH = 5000
 CUSTOM_QUESTION_MAX_LENGTH = 500
@@ -287,78 +289,114 @@ class SelfQuestionnaire(BaseModel):
     )
 
 
-class CoupleMemberQuestionnaire(BaseModel):
-    model_config = ConfigDict(
-        json_schema_extra={
-            "examples": [
-                {
-                    "first_impression": "Показался очень спокойным",
-                    "what_i_value_in_relationship": "Поддержку",
-                    "my_understanding_of_good_relationship": "Уважение и юмор",
-                    "my_ideal_evening": "Ужин дома и настольные игры",
-                    "what_i_consider_care_in_couple": "Готовлю завтрак",
-                }
-            ]
-        }
-    )
+def _group_flat_answers(value: Any, sections: dict[str, tuple[str, ...]]) -> Any:
+    if not isinstance(value, dict):
+        return value
 
+    grouped = dict(value)
+    for section, fields in sections.items():
+        legacy = {field: grouped.pop(field) for field in fields if field in grouped}
+        if legacy:
+            nested = grouped.get(section, {})
+            if isinstance(nested, dict):
+                grouped[section] = {**legacy, **nested}
+    return grouped
+
+
+class _CoupleQuestionnaireSection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class CoupleMemberMeetingAndHistory(_CoupleQuestionnaireSection):
     first_impression: str | None = Field(
         default=None,
         max_length=ANSWER_MAX_LENGTH,
-        description="Первое впечатление о партнёре.",
+        description="Первое впечатление о партнёре. Можно писать в несколько строк.",
         examples=["Показался очень спокойным"],
     )
+
+
+class CoupleMemberBeingACouple(_CoupleQuestionnaireSection):
     what_i_value_in_relationship: str | None = Field(
         default=None,
         max_length=ANSWER_MAX_LENGTH,
-        description="Что я ценю в этих отношениях больше всего.",
+        description="Что я ценю в этих отношениях больше всего. Можно писать в несколько строк.",
         examples=["Поддержку"],
     )
     my_understanding_of_good_relationship: str | None = Field(
         default=None,
         max_length=ANSWER_MAX_LENGTH,
-        description="Как я понимаю «хорошие отношения».",
+        description="Как я понимаю «хорошие отношения». Можно писать в несколько строк.",
         examples=["Уважение и юмор"],
     )
+
+
+class CoupleMemberRomanceAndIntimacy(_CoupleQuestionnaireSection):
     my_ideal_evening: str | None = Field(
         default=None,
         max_length=ANSWER_MAX_LENGTH,
-        description="Как я предпочитаю проводить идеальный вечер вдвоём.",
+        description="Как выглядит мой идеальный вечер вдвоём. Можно писать в несколько строк.",
         examples=["Ужин дома и настольные игры"],
     )
     what_i_consider_care_in_couple: str | None = Field(
         default=None,
         max_length=ANSWER_MAX_LENGTH,
-        description="Что я считаю проявлением заботы в паре.",
+        description="Что я считаю проявлением заботы в паре. Можно писать в несколько строк.",
         examples=["Готовлю завтрак"],
     )
 
 
-class CoupleQuestionnaire(BaseModel):
+class CoupleMemberQuestionnaire(_CoupleQuestionnaireSection):
     model_config = ConfigDict(
         json_schema_extra={
             "examples": [
                 {
-                    "how_we_met": "Познакомились на выставке",
-                    "nicknames": "Кот и Пингвин",
-                    "turning_point": "Совместная поездка в Карелию",
-                    "definition_of_being_a_couple": "Команда",
-                    "conflict_rules": "Не кричать и делать паузу",
-                    "topics_to_avoid": "Семья",
-                    "stop_signal": "Слово «стоп»",
-                    "romance_examples": "Завтрак в постель",
-                    "traditions": "Пятничный ужин вместе",
-                    "custom_questions": [
-                        {
-                            "question": "Наша песня?",
-                            "answer": "«Yellow»",
-                        }
-                    ],
+                    "meeting_and_history": {
+                        "first_impression": "Показался очень спокойным",
+                    },
+                    "being_a_couple": {
+                        "what_i_value_in_relationship": "Поддержку",
+                        "my_understanding_of_good_relationship": "Уважение и юмор",
+                    },
+                    "romance_and_intimacy": {
+                        "my_ideal_evening": "Ужин дома и настольные игры",
+                        "what_i_consider_care_in_couple": "Готовлю завтрак",
+                    },
                 }
             ]
         }
     )
 
+    meeting_and_history: CoupleMemberMeetingAndHistory = Field(
+        default_factory=CoupleMemberMeetingAndHistory,
+        description="Кто мы и как познакомились.",
+    )
+    being_a_couple: CoupleMemberBeingACouple = Field(
+        default_factory=CoupleMemberBeingACouple,
+        description="Что такое «мы».",
+    )
+    romance_and_intimacy: CoupleMemberRomanceAndIntimacy = Field(
+        default_factory=CoupleMemberRomanceAndIntimacy,
+        description="Романтика и близость.",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def group_legacy_answers(cls, value: Any) -> Any:
+        return _group_flat_answers(
+            value,
+            {
+                "meeting_and_history": ("first_impression",),
+                "being_a_couple": (
+                    "what_i_value_in_relationship",
+                    "my_understanding_of_good_relationship",
+                ),
+                "romance_and_intimacy": ("my_ideal_evening", "what_i_consider_care_in_couple"),
+            },
+        )
+
+
+class CoupleMeetingAndHistory(_CoupleQuestionnaireSection):
     how_we_met: str | None = Field(
         default=None,
         max_length=ANSWER_MAX_LENGTH,
@@ -377,16 +415,22 @@ class CoupleQuestionnaire(BaseModel):
         description="Что было переломным моментом в отношениях.",
         examples=["Совместная поездка в Карелию"],
     )
+
+
+class CoupleBeingACouple(_CoupleQuestionnaireSection):
     definition_of_being_a_couple: str | None = Field(
         default=None,
         max_length=ANSWER_MAX_LENGTH,
         description="Что для нас значит «быть парой» — общее определение.",
         examples=["Команда"],
     )
+
+
+class CoupleCommunicationAndConflicts(_CoupleQuestionnaireSection):
     conflict_rules: str | None = Field(
         default=None,
         max_length=ANSWER_MAX_LENGTH,
-        description="Как мы договариваемся решать конфликты.",
+        description="Как мы договариваемся решать конфликты: пауза, «я-сообщения», без крика.",
         examples=["Не кричать и делать паузу"],
     )
     topics_to_avoid: str | None = Field(
@@ -401,6 +445,9 @@ class CoupleQuestionnaire(BaseModel):
         description="Наш «сигнал стоп», когда разговор заходит слишком далеко.",
         examples=["Слово «стоп»"],
     )
+
+
+class CoupleRomanceAndIntimacy(_CoupleQuestionnaireSection):
     romance_examples: str | None = Field(
         default=None,
         max_length=ANSWER_MAX_LENGTH,
@@ -413,7 +460,70 @@ class CoupleQuestionnaire(BaseModel):
         description="Наши традиции.",
         examples=["Пятничный ужин вместе"],
     )
-    custom_questions: list[QuestionnaireCustomItem] = Field(
-        default_factory=list,
-        description="Свои вопросы и ответы в анкете пары.",
+
+
+class CoupleQuestionnaireCustomItem(QuestionnaireCustomItem):
+    model_config = ConfigDict(extra="forbid")
+
+
+class CoupleQuestionnaire(_CoupleQuestionnaireSection):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "meeting_and_history": {
+                        "how_we_met": "Познакомились на выставке",
+                        "nicknames": "Кот и Пингвин",
+                        "turning_point": "Совместная поездка в Карелию",
+                    },
+                    "being_a_couple": {
+                        "definition_of_being_a_couple": "Команда",
+                    },
+                    "communication_and_conflicts": {
+                        "conflict_rules": "Не кричать и делать паузу",
+                        "topics_to_avoid": "Семья",
+                        "stop_signal": "Слово «стоп»",
+                    },
+                    "romance_and_intimacy": {
+                        "romance_examples": "Завтрак в постель",
+                        "traditions": "Пятничный ужин вместе",
+                    },
+                    "custom_questions": [{"question": "Наша песня?", "answer": "«Yellow»"}],
+                }
+            ]
+        }
     )
+
+    meeting_and_history: CoupleMeetingAndHistory = Field(
+        default_factory=CoupleMeetingAndHistory,
+        description="Кто мы и как познакомились.",
+    )
+    being_a_couple: CoupleBeingACouple = Field(
+        default_factory=CoupleBeingACouple,
+        description="Что такое «мы».",
+    )
+    communication_and_conflicts: CoupleCommunicationAndConflicts = Field(
+        default_factory=CoupleCommunicationAndConflicts,
+        description="Общение и конфликты.",
+    )
+    romance_and_intimacy: CoupleRomanceAndIntimacy = Field(
+        default_factory=CoupleRomanceAndIntimacy,
+        description="Романтика и близость.",
+    )
+    custom_questions: list[CoupleQuestionnaireCustomItem] = Field(
+        default_factory=list,
+        description="Раздел «Прочее». Свои вопросы и ответы в анкете пары.",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def group_legacy_answers(cls, value: Any) -> Any:
+        return _group_flat_answers(
+            value,
+            {
+                "meeting_and_history": ("how_we_met", "nicknames", "turning_point"),
+                "being_a_couple": ("definition_of_being_a_couple",),
+                "communication_and_conflicts": ("conflict_rules", "topics_to_avoid", "stop_signal"),
+                "romance_and_intimacy": ("romance_examples", "traditions"),
+            },
+        )

@@ -126,7 +126,7 @@ async def test_register_accepts_birthday(client, register, auth_headers):
     assert response.status_code == 200
     assert response.json()["birthday"] == "1997-05-12"
     assert response.json()["questionnaire"]["custom_questions"] == []
-    assert response.json()["couple_questionnaire"]["first_impression"] is None
+    assert response.json()["couple_questionnaire"]["meeting_and_history"]["first_impression"] is None
 
 
 async def test_update_profile_sets_and_clears_birthday(client, register, auth_headers):
@@ -242,32 +242,101 @@ async def test_profile_reads_and_updates_split_taste_answers(client, make_couple
     assert questionnaire["taste_and_preferences"] == expected
 
 
-async def test_update_profile_updates_couple_questionnaire(client, register, auth_headers):
-    tokens = await register("alice@example.com")
-    headers = auth_headers(tokens)
+async def test_update_profile_updates_couple_questionnaire(
+    client, make_couple, register, auth_headers, session_factory
+):
+    _, headers, couple = await make_couple("alice@example.com")
+    async with session_factory() as session:
+        user = await session.get(User, uuid.UUID(couple["members"][0]["id"]))
+        user.legacy_couple_questionnaire = {"first_impression": "Показался очень спокойным"}
+        await session.commit()
 
+    me = await client.get("/api/v1/users/me", headers=headers)
+    assert me.json()["couple_questionnaire_version"] is None
+    assert me.json()["couple_questionnaire"]["meeting_and_history"]["first_impression"] is None
+    assert me.json()["legacy_couple_questionnaire"]["meeting_and_history"]["first_impression"] == (
+        "Показался очень спокойным"
+    )
+
+    solo = await client.patch(
+        "/api/v1/users/me",
+        headers=headers,
+        json={
+            "couple_questionnaire_version": "a" * 64,
+            "couple_questionnaire": {"first_impression": "Черновик"},
+        },
+    )
+    assert solo.status_code == 409
+    assert solo.json()["code"] == "couple_partner_required"
+    invited = await client.post("/api/v1/invitations", headers=headers)
+    partner = auth_headers(await register("partner@example.com"))
+    accepted = await client.post(
+        f"/api/v1/invitations/{invited.json()['code']}/accept", headers=partner
+    )
+    assert accepted.status_code == 200
+    accepted_couple = accepted.json()["couple"]
+    version = accepted_couple["couple_questionnaire_version"]
+    owner = accepted_couple["members"][0]
+    assert owner["couple_questionnaire"]["meeting_and_history"]["first_impression"] is None
+    assert "legacy_couple_questionnaire" not in owner
+    active = await client.get("/api/v1/users/me", headers=headers)
+    assert active.json()["couple_questionnaire_version"] == version
+
+    ideal_evening = "Ужин дома\nНастольные игры"
     response = await client.patch(
         "/api/v1/users/me",
         json={
+            "couple_questionnaire_version": version,
             "couple_questionnaire": {
-                "first_impression": "Показался очень спокойным",
-                "my_ideal_evening": "Ужин дома и настольные игры",
+                "what_i_consider_care_in_couple": "Готовить друг другу завтрак",
+                "romance_and_intimacy": {"my_ideal_evening": ideal_evening},
             }
         },
         headers=headers,
     )
     assert response.status_code == 200
+    assert response.json()["couple_questionnaire_version"] == version
     couple_questionnaire = response.json()["couple_questionnaire"]
-    assert couple_questionnaire["first_impression"] == "Показался очень спокойным"
-    assert couple_questionnaire["my_ideal_evening"] == "Ужин дома и настольные игры"
+    assert couple_questionnaire["meeting_and_history"]["first_impression"] is None
+    assert couple_questionnaire["romance_and_intimacy"] == {
+        "my_ideal_evening": ideal_evening,
+        "what_i_consider_care_in_couple": "Готовить друг другу завтрак",
+    }
 
     cleared = await client.patch(
         "/api/v1/users/me",
-        json={"couple_questionnaire": None},
+        json={"couple_questionnaire_version": version, "couple_questionnaire": None},
         headers=headers,
     )
     assert cleared.status_code == 200
-    assert cleared.json()["couple_questionnaire"]["first_impression"] is None
+    assert cleared.json()["couple_questionnaire"]["romance_and_intimacy"]["my_ideal_evening"] is None
+    assert cleared.json()["legacy_couple_questionnaire"] == me.json()["legacy_couple_questionnaire"]
+
+
+@pytest.mark.parametrize("answers", [None, {"first_impression": "Привет"}])
+@pytest.mark.parametrize("version", [{}, {"couple_questionnaire_version": None}])
+async def test_profile_requires_version_for_couple_answers(
+    client, register, auth_headers, answers, version
+):
+    headers = auth_headers(await register("alice@example.com"))
+    response = await client.patch(
+        "/api/v1/users/me", headers=headers, json={"couple_questionnaire": answers, **version}
+    )
+    assert response.status_code == 422
+    assert "couple_questionnaire_version is required" in response.json()["errors"][0]["msg"]
+
+
+async def test_profile_rejects_couple_answer_in_wrong_section(client, register, auth_headers):
+    headers = auth_headers(await register("alice@example.com"))
+    response = await client.patch(
+        "/api/v1/users/me",
+        headers=headers,
+        json={"couple_questionnaire": {"being_a_couple": {"first_impression": "Привет"}}},
+    )
+    assert response.status_code == 422
+    assert response.json()["errors"][0]["loc"] == [
+        "body", "couple_questionnaire", "being_a_couple", "first_impression"
+    ]
 
 
 async def test_google_login_creates_user(client):

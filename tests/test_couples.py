@@ -1,4 +1,9 @@
+import uuid
 from datetime import date, timedelta
+
+import pytest
+
+from app.models.couple import Couple
 
 
 async def test_create_couple_and_read_it(client, make_couple, auth_headers):
@@ -142,14 +147,30 @@ async def test_update_rejects_null_required_fields(client, make_couple, auth_hea
         assert response.status_code == 422, field
 
 
-async def test_couple_questionnaire_is_merged_and_cleared(client, make_couple, auth_headers):
-    _, headers, _ = await make_couple("owner@example.com")
+async def test_couple_questionnaire_is_merged_and_cleared(client, make_couple, session_factory):
+    _, headers, couple = await make_couple("owner@example.com")
+    async with session_factory() as session:
+        stored_couple = await session.get(Couple, uuid.UUID(couple["id"]))
+        stored_couple.questionnaire = {
+            "how_we_met": "Познакомились на выставке",
+            "nicknames": "Кот и Пингвин",
+            "stop_signal": "Пауза",
+        }
+        await session.commit()
+
+    read = await client.get("/api/v1/couples/me", headers=headers)
+    assert read.status_code == 200
+    assert read.json()["questionnaire"]["meeting_and_history"]["how_we_met"] == (
+        "Познакомились на выставке"
+    )
 
     first = await client.patch(
         "/api/v1/couples/me",
         json={
             "questionnaire": {
-                "how_we_met": "Познакомились на выставке",
+                "nicknames": "Плоский вариант",
+                "meeting_and_history": {"nicknames": "Кот и Лиса"},
+                "being_a_couple": {"definition_of_being_a_couple": "Команда"},
                 "custom_questions": [
                     {"question": "Наша песня?", "answer": "«Yellow»"},
                 ],
@@ -159,18 +180,26 @@ async def test_couple_questionnaire_is_merged_and_cleared(client, make_couple, a
     )
     assert first.status_code == 200
     questionnaire = first.json()["questionnaire"]
-    assert questionnaire["how_we_met"] == "Познакомились на выставке"
+    assert questionnaire["meeting_and_history"] == {
+        "how_we_met": "Познакомились на выставке",
+        "nicknames": "Кот и Лиса",
+        "turning_point": None,
+    }
+    assert questionnaire["communication_and_conflicts"]["stop_signal"] == "Пауза"
+    assert questionnaire["being_a_couple"]["definition_of_being_a_couple"] == "Команда"
     assert questionnaire["custom_questions"][0]["answer"] == "«Yellow»"
 
     second = await client.patch(
         "/api/v1/couples/me",
-        json={"questionnaire": {"traditions": "Пятничный ужин вместе"}},
+        json={"questionnaire": {"traditions": "Пятничный ужин вместе", "nicknames": None}},
         headers=headers,
     )
     assert second.status_code == 200
     questionnaire = second.json()["questionnaire"]
-    assert questionnaire["how_we_met"] == "Познакомились на выставке"
-    assert questionnaire["traditions"] == "Пятничный ужин вместе"
+    assert questionnaire["meeting_and_history"]["how_we_met"] == "Познакомились на выставке"
+    assert questionnaire["meeting_and_history"]["nicknames"] is None
+    assert questionnaire["romance_and_intimacy"]["traditions"] == "Пятничный ужин вместе"
+    assert questionnaire["custom_questions"][0]["answer"] == "«Yellow»"
 
     cleared = await client.patch(
         "/api/v1/couples/me",
@@ -178,7 +207,43 @@ async def test_couple_questionnaire_is_merged_and_cleared(client, make_couple, a
         headers=headers,
     )
     assert cleared.status_code == 200
-    assert cleared.json()["questionnaire"]["how_we_met"] is None
+    assert cleared.json()["questionnaire"]["meeting_and_history"]["how_we_met"] is None
+    assert cleared.json()["questionnaire"]["custom_questions"] == []
+
+
+@pytest.mark.parametrize(
+    "questionnaire",
+    [
+        {"meeting_history": {"how_we_met": "У друзей"}},
+        {"romance_and_intimacy": {"how_we_met": "У друзей"}},
+        {"custom_questions": [{"question": "Наша песня?", "answer": "Yellow", "note": "С датой"}]},
+    ],
+)
+async def test_couple_questionnaire_rejects_unknown_fields(client, make_couple, questionnaire):
+    _, headers, _ = await make_couple()
+    response = await client.patch(
+        "/api/v1/couples/me", json={"questionnaire": questionnaire}, headers=headers
+    )
+    assert response.status_code == 422
+    assert response.json()["errors"][0]["type"] == "extra_forbidden"
+
+
+@pytest.mark.parametrize(
+    ("path", "misspelled_field", "answers"),
+    [
+        ("/api/v1/couples/me", "questionaire", {"how_we_met": "У друзей"}),
+        ("/api/v1/users/me", "couple_questionaire", {"first_impression": "Привет"}),
+    ],
+)
+async def test_profile_and_couple_updates_reject_misspelled_fields(
+    client, make_couple, path, misspelled_field, answers
+):
+    _, headers, _ = await make_couple()
+    response = await client.patch(path, json={misspelled_field: answers}, headers=headers)
+    assert response.status_code == 422
+    error = response.json()["errors"][0]
+    assert error["loc"] == ["body", misspelled_field]
+    assert error["type"] == "extra_forbidden"
 
 
 async def test_leave_couple_dissolves_it(client, make_couple, auth_headers):

@@ -12,7 +12,7 @@ from app.schemas.questionnaire import (
     CoupleQuestionnaire,
     SelfQuestionnaire,
 )
-from app.schemas.user import UserShort
+from app.schemas.user import COUPLE_QUESTIONNAIRE_VERSION_EXAMPLE, UserShort
 
 CoupleTitle = Annotated[
     str,
@@ -74,14 +74,15 @@ class CoupleCreate(BaseModel):
 
 class CoupleUpdate(BaseModel):
     model_config = ConfigDict(
+        extra="forbid",
         json_schema_extra={
             "examples": [
                 {"together_since": "2024-02-14", "timezone": "Europe/Moscow"},
                 {"title": "Our story", "wedding_date": "2026-08-15"},
                 {
                     "questionnaire": {
-                        "how_we_met": "Познакомились на выставке",
-                        "traditions": "Пятничный ужин вместе",
+                        "meeting_and_history": {"how_we_met": "Познакомились на выставке"},
+                        "romance_and_intimacy": {"traditions": "Пятничный ужин вместе"},
                     }
                 },
             ]
@@ -152,7 +153,7 @@ class CoupleMemberRead(UserShort):
                         "custom_questions": [],
                     },
                     "couple_questionnaire": {
-                        "first_impression": "Показался очень спокойным",
+                        "meeting_and_history": {"first_impression": "Показался очень спокойным"},
                     },
                 }
             ]
@@ -193,8 +194,9 @@ class CoupleRead(BaseModel):
                     "days_together": 972,
                     "created_at": "2026-10-13T11:43:15.622104Z",
                     "my_role": "creator",
+                    "couple_questionnaire_version": COUPLE_QUESTIONNAIRE_VERSION_EXAMPLE,
                     "questionnaire": {
-                        "how_we_met": "Познакомились на выставке",
+                        "meeting_and_history": {"how_we_met": "Познакомились на выставке"},
                         "custom_questions": [],
                     },
                     "members": [
@@ -210,7 +212,7 @@ class CoupleRead(BaseModel):
                                 "custom_questions": [],
                             },
                             "couple_questionnaire": {
-                                "first_impression": "Показался очень спокойным",
+                                "meeting_and_history": {"first_impression": "Показался очень спокойным"},
                             },
                         },
                         {
@@ -227,7 +229,7 @@ class CoupleRead(BaseModel):
                                 "custom_questions": [],
                             },
                             "couple_questionnaire": {
-                                "first_impression": "Показалась очень внимательной",
+                                "meeting_and_history": {"first_impression": "Показалась очень внимательной"},
                             },
                         },
                     ],
@@ -261,6 +263,11 @@ class CoupleRead(BaseModel):
     )
     questionnaire: CoupleQuestionnaire = Field(
         description="Общая анкета пары: история, традиции и правила общения.",
+    )
+    couple_questionnaire_version: str | None = Field(
+        default=None,
+        description="Версия состава пары для редактирования личных ответов. Без партнёра — null.",
+        examples=[COUPLE_QUESTIONNAIRE_VERSION_EXAMPLE],
     )
     days_together: int | None = Field(
         default=None,

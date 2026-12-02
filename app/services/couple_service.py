@@ -1,7 +1,8 @@
 import uuid
 from datetime import date
+from hashlib import sha256
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -27,6 +28,18 @@ def days_together(together_since: date | None) -> int | None:
     return max((date.today() - together_since).days, 0)
 
 
+def couple_questionnaire_version(members: list[CoupleMember]) -> str | None:
+    if len(members) != 2:
+        return None
+
+    # Include the time each member joined so that rejoining also invalidates old forms.
+    composition = "|".join(
+        f"{member.couple_id}:{member.user_id}:{member.joined_at.isoformat()}"
+        for member in sorted(members, key=lambda member: member.user_id)
+    )
+    return sha256(composition.encode("ascii")).hexdigest()
+
+
 def to_couple_read(couple: Couple, current_user_id: uuid.UUID) -> CoupleRead:
     calendar = None
     if couple.calendar_id and couple.calendar_owner_id:
@@ -46,7 +59,7 @@ def to_couple_read(couple: Couple, current_user_id: uuid.UUID) -> CoupleRead:
             birthday=member.user.birthday,
             questionnaire=SelfQuestionnaire.model_validate(member.user.questionnaire or {}),
             couple_questionnaire=CoupleMemberQuestionnaire.model_validate(
-                member.user.couple_questionnaire or {}
+                member.questionnaire or {}
             ),
         )
         for member in ordered_members
@@ -64,6 +77,7 @@ def to_couple_read(couple: Couple, current_user_id: uuid.UUID) -> CoupleRead:
         together_since=couple.together_since,
         wedding_date=couple.wedding_date,
         questionnaire=CoupleQuestionnaire.model_validate(couple.questionnaire or {}),
+        couple_questionnaire_version=couple_questionnaire_version(ordered_members),
         days_together=days_together(couple.together_since),
         created_at=couple.created_at,
         my_role=membership.role,
@@ -87,6 +101,36 @@ async def load_couple(db: AsyncSession, couple_id: uuid.UUID) -> Couple:
 async def get_membership(db: AsyncSession, user_id: uuid.UUID) -> CoupleMember | None:
     result = await db.execute(select(CoupleMember).where(CoupleMember.user_id == user_id))
     return result.scalar_one_or_none()
+
+
+async def get_couple_members(db: AsyncSession, user_id: uuid.UUID) -> list[CoupleMember]:
+    couple_id = (
+        select(CoupleMember.couple_id).where(CoupleMember.user_id == user_id).scalar_subquery()
+    )
+    members = await db.scalars(select(CoupleMember).where(CoupleMember.couple_id == couple_id))
+    return list(members)
+
+
+async def lock_membership(db: AsyncSession, user_id: uuid.UUID) -> CoupleMember | None:
+    membership = await get_membership(db, user_id)
+    if membership is None:
+        return None
+
+    couple_id = membership.couple_id
+    # Invitation acceptance locks the same couple row before adding a partner.
+    locked_id = await db.scalar(select(Couple.id).where(Couple.id == couple_id).with_for_update())
+    if locked_id is None:
+        return None
+
+    return await db.scalar(
+        select(CoupleMember)
+        .where(
+            CoupleMember.couple_id == couple_id,
+            CoupleMember.user_id == user_id,
+            CoupleMember.joined_at == membership.joined_at,
+        )
+        .execution_options(populate_existing=True)
+    )
 
 
 async def count_members(db: AsyncSession, couple_id: uuid.UUID) -> int:
@@ -128,26 +172,35 @@ async def update_couple(
 ) -> CoupleRead:
     changes = payload.model_dump(exclude_unset=True)
     questionnaire = changes.pop("questionnaire", None)
+    if questionnaire is not None:
+        await db.refresh(couple, attribute_names=["questionnaire"], with_for_update=True)
     for field, value in changes.items():
         setattr(couple, field, value)
     if "questionnaire" in payload.model_fields_set:
-        couple.questionnaire = (
-            {}
-            if questionnaire is None
-            else questionnaire_service.merge_documents(couple.questionnaire, questionnaire)
-        )
+        if questionnaire is None:
+            couple.questionnaire = {}
+        else:
+            current = CoupleQuestionnaire.model_validate(couple.questionnaire or {})
+            couple.questionnaire = questionnaire_service.merge_documents(
+                current.model_dump(exclude_unset=True), questionnaire
+            )
     await db.commit()
     return to_couple_read(await load_couple(db, couple.id), current_user_id)
 
 
 async def leave_couple(db: AsyncSession, user: User) -> None:
-    membership = await get_membership(db, user.id)
+    membership = await lock_membership(db, user.id)
     if membership is None:
         raise NotFound("You are not in a couple", code="not_in_couple")
 
     couple_id = membership.couple_id
     await db.delete(membership)
     await db.flush()
+    await db.execute(
+        update(CoupleMember)
+        .where(CoupleMember.couple_id == couple_id)
+        .values(questionnaire={})
+    )
 
     couple = await db.get(Couple, couple_id)
     if couple is not None and couple.calendar_owner_id == user.id:

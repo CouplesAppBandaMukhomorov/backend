@@ -21,7 +21,9 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     avatar_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     birthday: Mapped[date | None] = mapped_column(Date, nullable=True)
     questionnaire: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
-    couple_questionnaire: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    legacy_couple_questionnaire: Mapped[dict] = mapped_column(
+        "couple_questionnaire", JSON, nullable=False, default=dict
+    )
 
     membership: Mapped["CoupleMember | None"] = relationship(back_populates="user", uselist=False)
     credential: Mapped["GoogleCredential | None"] = relationship(back_populates="user", uselist=False)

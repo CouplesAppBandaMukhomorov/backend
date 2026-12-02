@@ -3,6 +3,7 @@ import re
 from pathlib import Path
 
 import pytest
+from jsonschema import Draft202012Validator
 from openapi_spec_validator import validate
 
 from app.api.openapi import ERROR_CODES
@@ -164,6 +165,64 @@ def test_self_questionnaire_documents_split_taste_fields(spec):
     assert {
         "favorite_color_smell_flowers", "favorite_movies_series", "favorite_music", "clothing_sizes"
     }.isdisjoint(properties)
+
+
+@pytest.mark.parametrize(
+    ("name", "sections"),
+    [
+        (
+            "CoupleQuestionnaire",
+            {
+                "meeting_and_history": {"how_we_met", "nicknames", "turning_point"},
+                "being_a_couple": {"definition_of_being_a_couple"},
+                "communication_and_conflicts": {"conflict_rules", "topics_to_avoid", "stop_signal"},
+                "romance_and_intimacy": {"romance_examples", "traditions"},
+                "custom_questions": None,
+            },
+        ),
+        (
+            "CoupleMemberQuestionnaire",
+            {
+                "meeting_and_history": {"first_impression"},
+                "being_a_couple": {
+                    "what_i_value_in_relationship",
+                    "my_understanding_of_good_relationship",
+                },
+                "romance_and_intimacy": {"my_ideal_evening", "what_i_consider_care_in_couple"},
+            },
+        ),
+    ],
+)
+def test_couple_questionnaires_document_sections(spec, name, sections):
+    schemas = spec["components"]["schemas"]
+    properties = schemas[name]["properties"]
+    assert properties.keys() == sections.keys()
+    assert schemas[name]["additionalProperties"] is False
+    for section, answers in sections.items():
+        if answers is None:
+            assert properties[section]["items"]["$ref"] == (
+                "#/components/schemas/CoupleQuestionnaireCustomItem"
+            )
+        else:
+            section_schema = properties[section]["$ref"].rsplit("/", 1)[-1]
+            assert schemas[section_schema]["properties"].keys() == answers
+            assert schemas[section_schema]["additionalProperties"] is False
+
+
+def test_personal_couple_questionnaire_version_is_documented(spec):
+    schemas = spec["components"]["schemas"]
+    field = "couple_questionnaire_version"
+    for name in ("UserRead", "CoupleRead", "UserUpdate"):
+        assert field in schemas[name]["properties"]
+    validator = Draft202012Validator(
+        {"$ref": "#/components/schemas/UserUpdate", "components": spec["components"]}
+    )
+    assert not validator.is_valid({"couple_questionnaire": None})
+    assert not validator.is_valid({"couple_questionnaire": None, field: None})
+    assert validator.is_valid({"couple_questionnaire": None, field: "a" * 64})
+    assert validator.is_valid({"display_name": "Ann"})
+    responses = spec["paths"]["/api/v1/users/me"]["patch"]["responses"]
+    assert "couple_questionnaire_version_mismatch" in responses["409"]["description"]
 
 
 @pytest.mark.parametrize("name", ["EventCreate", "EventRead", "ErrorResponse"])

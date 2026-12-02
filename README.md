@@ -3,6 +3,9 @@
 Бэкенд приложения для пар: регистрация, пары 1:1, приглашения, общий календарь поверх
 Google Calendar и общие заметки пары.
 
+Требования к продукту ведутся в [Buildin](https://buildin.ai/fiit-urfu/e786ed2f-d2a6-4f1a-b910-dc1ef2c15867).
+Пункты, выделенные красным, реализуем только по отдельному запросу.
+
 ## Что умеет
 
 - Регистрация и вход по email/паролю, а также вход через Google (`id_token`).
@@ -116,12 +119,14 @@ POST   /auth/refresh         {refresh_token}
 
 ```
 GET    /users/me
-PATCH  /users/me             {display_name?, avatar_url?, birthday?, questionnaire?, couple_questionnaire?}
+PATCH  /users/me             {display_name?, avatar_url?, birthday?, questionnaire?, couple_questionnaire?, couple_questionnaire_version?}
 PATCH  /users/me/password    {current_password, new_password} -> 204
 ```
 
 `questionnaire` — анкета о себе, `couple_questionnaire` — личные ответы на вопросы анкеты
-пары. Оба обновляются частично, `null` очищает анкету целиком.
+текущей пары. Активные ответы также доступны в `members[].couple_questionnaire` при чтении пары.
+Старые личные ответы без привязки к паре доступны только владельцу профиля
+в поле `legacy_couple_questionnaire`.
 
 ### Пара
 
@@ -131,6 +136,47 @@ GET    /couples/me           пара, участники с профилями 
 PATCH  /couples/me           {title?, timezone?, together_since?, wedding_date?, questionnaire?}
 DELETE /couples/me           покинуть пару (пустая пара удаляется)
 ```
+
+#### Анкета пары
+
+| Раздел | Общие ответы в `questionnaire` | Личные ответы в `couple_questionnaire` |
+|---|---|---|
+| Кто мы и как познакомились | `meeting_and_history` | `meeting_and_history` |
+| Что такое «мы» | `being_a_couple` | `being_a_couple` |
+| Общение и конфликты | `communication_and_conflicts` | |
+| Романтика и близость | `romance_and_intimacy` | `romance_and_intimacy` |
+| Прочее | `custom_questions` | |
+
+Например, для общего ответа отправьте в `PATCH /couples/me`
+`{"questionnaire":{"meeting_and_history":{"nicknames":"Кот и Пингвин"}}}`.
+
+При открытии формы личных ответов сохраните `couple_questionnaire_version` из
+`GET /users/me` или `GET /couples/me`. Передавайте эту версию вместе с
+`couple_questionnaire` в `PATCH /users/me`, включая запросы очистки анкеты.
+
+```json
+{
+  "couple_questionnaire_version": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "couple_questionnaire": {
+    "meeting_and_history": {"first_impression": "Много улыбался.\nМне было спокойно рядом."}
+  }
+}
+```
+
+Личные ответы принимают до 5000 символов и сохраняют переносы строк. При отсутствии версии
+API вернёт `422 validation_error`. Если партнёра нет, версия в ответе
+равна `null`, а запрос на изменение с ранее полученной версией вернёт
+`409 couple_partner_required`. Если состав пары сменился, API вернёт
+`409 couple_questionnaire_version_mismatch`. В этом случае заново откройте форму
+с актуальными ответами. При выходе одного из участников активные личные ответы
+обоих сбрасываются.
+
+`PATCH` изменяет только переданные ответы. Значение `null` в конкретном ответе очищает его,
+а `null` вместо всей анкеты очищает её целиком. Чтобы добавить свой вопрос, передайте
+обновлённый список `custom_questions` с объектами `{"question":"…","answer":"…"}`.
+Этот список обновляется целиком. Плоские поля ответов по-прежнему принимаются, а для
+личных ответов при этом также нужна версия. Ответы API содержат вложенные разделы.
+Неизвестное поле или ответ в другом разделе анкеты пары возвращает `422 validation_error`.
 
 ### Приглашения
 

@@ -1,3 +1,6 @@
+import pytest
+
+
 async def test_full_invitation_flow(client, make_couple, register, auth_headers):
     _, owner_headers, couple = await make_couple("owner@example.com")
     partner_tokens = await register("partner@example.com")
@@ -39,8 +42,9 @@ async def test_full_invitation_flow(client, make_couple, register, auth_headers)
     assert again.json()["code"] == "couple_is_full"
 
 
+@pytest.mark.parametrize("same_partner_rejoins", [False, True])
 async def test_couple_read_returns_both_profiles_and_questionnaires(
-    client, make_couple, register, auth_headers
+    client, make_couple, register, auth_headers, same_partner_rejoins
 ):
     _, owner_headers, couple = await make_couple("owner@example.com")
     owner_id = couple["members"][0]["id"]
@@ -57,7 +61,9 @@ async def test_couple_read_returns_both_profiles_and_questionnaires(
     )
     await client.patch(
         "/api/v1/couples/me",
-        json={"questionnaire": {"how_we_met": "Познакомились на выставке"}},
+        json={
+            "questionnaire": {"meeting_and_history": {"how_we_met": "Познакомились на выставке"}}
+        },
         headers=owner_headers,
     )
 
@@ -65,25 +71,44 @@ async def test_couple_read_returns_both_profiles_and_questionnaires(
     partner_headers = auth_headers(partner_tokens)
     partner_me = await client.get("/api/v1/users/me", headers=partner_headers)
     partner_id = partner_me.json()["id"]
-    await client.patch(
-        "/api/v1/users/me",
-        json={
-            "couple_questionnaire": {
-                "first_impression": "Показалась очень внимательной",
-            }
-        },
-        headers=partner_headers,
-    )
 
     created = await client.post("/api/v1/invitations", headers=owner_headers)
     code = created.json()["code"]
     accepted = await client.post(f"/api/v1/invitations/{code}/accept", headers=partner_headers)
     assert accepted.status_code == 200, accepted.text
+    accepted_couple = accepted.json()["couple"]
+    previous_version = accepted_couple["couple_questionnaire_version"]
+    assert previous_version
+
+    owner_update = await client.patch(
+        "/api/v1/users/me",
+        json={
+            "couple_questionnaire_version": previous_version,
+            "couple_questionnaire": {
+                "meeting_and_history": {"first_impression": "Показался очень спокойным"},
+            },
+        },
+        headers=owner_headers,
+    )
+    partner_update = await client.patch(
+        "/api/v1/users/me",
+        json={
+            "couple_questionnaire_version": previous_version,
+            "couple_questionnaire": {
+                "meeting_and_history": {"first_impression": "Показалась очень внимательной"},
+            }
+        },
+        headers=partner_headers,
+    )
+    assert owner_update.status_code == 200, owner_update.text
+    assert partner_update.status_code == 200, partner_update.text
 
     response = await client.get("/api/v1/couples/me", headers=owner_headers)
     assert response.status_code == 200
     body = response.json()
-    assert body["questionnaire"]["how_we_met"] == "Познакомились на выставке"
+    assert body["questionnaire"]["meeting_and_history"]["how_we_met"] == "Познакомились на выставке"
+    assert accepted_couple["questionnaire"] == body["questionnaire"]
+    assert body["couple_questionnaire_version"] == previous_version
 
     members = {member["id"]: member for member in body["members"]}
     assert members[owner_id]["email"] == "owner@example.com"
@@ -92,8 +117,71 @@ async def test_couple_read_returns_both_profiles_and_questionnaires(
     assert members[partner_id]["email"] == "partner@example.com"
     assert members[partner_id]["birthday"] == "1995-08-03"
     assert (
-        members[partner_id]["couple_questionnaire"]["first_impression"]
+        members[owner_id]["couple_questionnaire"]["meeting_and_history"]["first_impression"]
+        == "Показался очень спокойным"
+    )
+    assert (
+        members[partner_id]["couple_questionnaire"]["meeting_and_history"]["first_impression"]
         == "Показалась очень внимательной"
+    )
+
+    left = await client.delete("/api/v1/couples/me", headers=partner_headers)
+    assert left.status_code == 204
+    for headers in (owner_headers, partner_headers):
+        profile = await client.get("/api/v1/users/me", headers=headers)
+        assert profile.json()["couple_questionnaire_version"] is None
+        assert profile.json()["couple_questionnaire"]["meeting_and_history"]["first_impression"] is None
+
+    replacement_headers = (
+        partner_headers
+        if same_partner_rejoins
+        else auth_headers(await register("replacement@example.com"))
+    )
+    new_invite = await client.post("/api/v1/invitations", headers=owner_headers)
+    new_code = new_invite.json()["code"]
+    new_couple = await client.post(
+        f"/api/v1/invitations/{new_code}/accept", headers=replacement_headers
+    )
+    assert new_couple.status_code == 200, new_couple.text
+    new_body = new_couple.json()["couple"]
+    assert new_body["id"] == body["id"]
+    current_version = new_body["couple_questionnaire_version"]
+    assert current_version != previous_version
+    for member in new_body["members"]:
+        assert member["couple_questionnaire"]["meeting_and_history"]["first_impression"] is None
+
+    stale = await client.patch(
+        "/api/v1/users/me",
+        headers=owner_headers,
+        json={
+            "couple_questionnaire_version": previous_version,
+            "couple_questionnaire": {"first_impression": "Ответ из старой формы"},
+        },
+    )
+    assert stale.status_code == 409
+    assert stale.json()["code"] == "couple_questionnaire_version_mismatch"
+    new_partner_view = (await client.get("/api/v1/couples/me", headers=replacement_headers)).json()
+    owner = next(member for member in new_partner_view["members"] if member["id"] == owner_id)
+    assert owner["couple_questionnaire"]["meeting_and_history"]["first_impression"] is None
+
+    updated = await client.patch(
+        "/api/v1/users/me",
+        headers=owner_headers,
+        json={
+            "couple_questionnaire_version": current_version,
+            "couple_questionnaire": {"first_impression": "Ответ из актуальной формы"},
+        },
+    )
+    assert updated.status_code == 200, updated.text
+    stale_clear = await client.patch(
+        "/api/v1/users/me",
+        headers=owner_headers,
+        json={"couple_questionnaire_version": previous_version, "couple_questionnaire": None},
+    )
+    assert stale_clear.status_code == 409
+    profile = (await client.get("/api/v1/users/me", headers=owner_headers)).json()
+    assert profile["couple_questionnaire"]["meeting_and_history"]["first_impression"] == (
+        "Ответ из актуальной формы"
     )
 
 

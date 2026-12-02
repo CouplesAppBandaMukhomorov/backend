@@ -4,7 +4,7 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.couple import CoupleRead
-from app.schemas.user import UserShort
+from app.schemas.user import COUPLE_QUESTIONNAIRE_VERSION_EXAMPLE, UserShort
 
 STATUS_FIELD = Field(
     description=(
@@ -103,8 +103,9 @@ class InvitationAcceptResponse(BaseModel):
                         "days_together": 972,
                         "created_at": "2026-10-13T11:43:15.622104Z",
                         "my_role": "invitee",
+                        "couple_questionnaire_version": COUPLE_QUESTIONNAIRE_VERSION_EXAMPLE,
                         "questionnaire": {
-                            "how_we_met": "Познакомились на выставке",
+                            "meeting_and_history": {"how_we_met": "Познакомились на выставке"},
                             "custom_questions": [],
                         },
                         "members": [
@@ -122,7 +123,7 @@ class InvitationAcceptResponse(BaseModel):
                                     "custom_questions": [],
                                 },
                                 "couple_questionnaire": {
-                                    "first_impression": "Показался очень спокойным",
+                                    "meeting_and_history": {"first_impression": "Показался очень спокойным"},
                                 },
                             },
                             {
@@ -139,7 +140,7 @@ class InvitationAcceptResponse(BaseModel):
                                     "custom_questions": [],
                                 },
                                 "couple_questionnaire": {
-                                    "first_impression": "Показалась очень внимательной",
+                                    "meeting_and_history": {"first_impression": "Показалась очень внимательной"},
                                 },
                             },
                         ],

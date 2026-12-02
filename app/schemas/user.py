@@ -5,6 +5,8 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
 from app.schemas.questionnaire import CoupleMemberQuestionnaire, SelfQuestionnaire
 
+COUPLE_QUESTIONNAIRE_VERSION_EXAMPLE = "a" * 64
+
 
 class PasswordChangeRequest(BaseModel):
     current_password: str = Field(min_length=1, max_length=128, description="Текущий пароль.")
@@ -27,8 +29,10 @@ class UserRead(BaseModel):
                         "custom_questions": [],
                     },
                     "couple_questionnaire": {
-                        "first_impression": "Показался очень спокойным",
+                        "meeting_and_history": {"first_impression": "Показался очень спокойным"},
                     },
+                    "couple_questionnaire_version": COUPLE_QUESTIONNAIRE_VERSION_EXAMPLE,
+                    "legacy_couple_questionnaire": {},
                     "created_at": "2026-10-13T11:43:15.622104Z",
                 }
             ]
@@ -51,10 +55,17 @@ class UserRead(BaseModel):
         description="Анкета о себе: вкусы, характер, здоровье, ценности и быт.",
     )
     couple_questionnaire: CoupleMemberQuestionnaire = Field(
-        description=(
-            "Личные ответы на вопросы анкеты пары, где каждый пишет своё: первое "
-            "впечатление, ценности, идеальный вечер и проявления заботы."
-        ),
+        default_factory=CoupleMemberQuestionnaire,
+        description="Личные ответы на вопросы текущей пары. Без партнёра поля пустые.",
+    )
+    couple_questionnaire_version: str | None = Field(
+        default=None,
+        description="Версия состава пары для редактирования личных ответов. Без партнёра — null.",
+        examples=[COUPLE_QUESTIONNAIRE_VERSION_EXAMPLE],
+    )
+    legacy_couple_questionnaire: CoupleMemberQuestionnaire = Field(
+        description="Старые личные ответы без привязки к паре. Видны только владельцу профиля.",
+        json_schema_extra={"readOnly": True},
     )
     created_at: datetime = Field(description="Момент регистрации.")
 
@@ -83,7 +94,14 @@ class UserShort(BaseModel):
 
 class UserUpdate(BaseModel):
     model_config = ConfigDict(
+        extra="forbid",
         json_schema_extra={
+            "dependentSchemas": {
+                "couple_questionnaire": {
+                    "required": ["couple_questionnaire_version"],
+                    "properties": {"couple_questionnaire_version": {"type": "string"}},
+                }
+            },
             "examples": [
                 {"display_name": "Ann Cooper", "birthday": "1997-05-12"},
                 {
@@ -91,7 +109,12 @@ class UserUpdate(BaseModel):
                         "taste_and_preferences": {"favorite_food": "Паста"},
                     }
                 },
-                {"couple_questionnaire": {"first_impression": "Показался спокойным"}},
+                {
+                    "couple_questionnaire_version": COUPLE_QUESTIONNAIRE_VERSION_EXAMPLE,
+                    "couple_questionnaire": {
+                        "meeting_and_history": {"first_impression": "Показался спокойным"},
+                    }
+                },
                 {"avatar_url": None},
             ]
         }
@@ -134,10 +157,29 @@ class UserUpdate(BaseModel):
     couple_questionnaire: CoupleMemberQuestionnaire | None = Field(
         default=None,
         description=(
-            "Личные ответы на вопросы анкеты пары. Меняются только переданные поля. "
+            "Личные ответы на вопросы текущей пары. Доступны при двух участниках. "
+            "Меняются только переданные поля. "
             "Передайте `null`, чтобы очистить их целиком."
         ),
     )
+    couple_questionnaire_version: str | None = Field(
+        default=None,
+        pattern=r"^[a-f0-9]{64}$",
+        description=(
+            "Версия состава пары, полученная при открытии формы личных ответов. "
+            "Обязательна вместе с `couple_questionnaire`."
+        ),
+        examples=[COUPLE_QUESTIONNAIRE_VERSION_EXAMPLE],
+    )
+
+    @model_validator(mode="after")
+    def require_couple_questionnaire_version(self) -> "UserUpdate":
+        if (
+            "couple_questionnaire" in self.model_fields_set
+            and self.couple_questionnaire_version is None
+        ):
+            raise ValueError("couple_questionnaire_version is required with couple_questionnaire")
+        return self
 
     @model_validator(mode="after")
     def reject_null_display_name(self) -> "UserUpdate":
