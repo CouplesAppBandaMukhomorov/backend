@@ -1,5 +1,5 @@
 import pytest_asyncio
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 
 from app.models.wishlist import (
     WishlistCard,
@@ -156,9 +156,6 @@ async def test_custom_folder_card_interactions_and_deletion(
     client, couple_headers, session_factory
 ):
     owner, partner = couple_headers
-    # The in-memory SQLite fixture has foreign keys off by default. Use real cascades in this test.
-    async with session_factory() as session:
-        await session.execute(text("PRAGMA foreign_keys = ON"))
     response = await client.post(
         f"{API}/folders", json={"title": "Кино"}, headers=owner
     )

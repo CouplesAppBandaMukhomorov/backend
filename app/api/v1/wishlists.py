@@ -4,12 +4,15 @@ from typing import Annotated
 from fastapi import APIRouter, Body, Depends, Path, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_couple, get_current_user
+from app.api.v1.calendar import RequestKey
 from app.api.openapi import error_response
 from app.core.errors import NotFound
 from app.db.session import get_db
+from app.models.couple import Couple
 from app.models.user import User
 from app.models.wishlist import CardPriority, CardStatus
+from app.schemas.calendar import EventCreate, EventRead
 from app.schemas.wishlist import (
     CardCreate,
     CardRead,
@@ -22,7 +25,7 @@ from app.schemas.wishlist import (
     ReactionInput,
     ReactionRead,
 )
-from app.services import couple_service, wishlist_service
+from app.services import couple_service, date_service, wishlist_service
 from app.services.wishlist_service import WishlistAccess
 
 router = APIRouter(prefix="/couple/wishlists", tags=["wishlists"])
@@ -247,6 +250,10 @@ async def list_cards(
     ] = None,
     limit: Limit = 20,
     offset: Offset = 0,
+    is_activity: Annotated[
+        bool | None,
+        Query(description="Фильтр по признаку активности. Для выбора идеи передайте true.", examples=[True]),
+    ] = None,
 ) -> list[CardRead]:
     return await wishlist_service.list_cards(
         access,
@@ -257,6 +264,7 @@ async def list_cards(
         archived=archived,
         limit=limit,
         offset=offset,
+        is_activity=is_activity,
     )
 
 
@@ -267,8 +275,8 @@ async def list_cards(
     description="Добавляет карточку в выбранную папку в статусе active. В личный вишлист добавляет его владелец.",
     responses={400: INVALID_CARD, 403: FORBIDDEN, 404: FOLDER_NOT_FOUND},
 )
-async def create_card(payload: CardCreateBody, access: WriteAccess) -> CardRead:
-    return await wishlist_service.create_card(access, payload)
+async def create_card(payload: CardCreateBody, access: WriteAccess, key: RequestKey = None) -> CardRead:
+    return await wishlist_service.create_card(access, payload, key)
 
 
 @router.get(
@@ -394,3 +402,29 @@ async def set_reaction(
 async def delete_reaction(card_id: CardId, access: WriteAccess) -> Response:
     await wishlist_service.delete_reaction(access, card_id)
     return Response(status_code=204)
+
+
+@router.post(
+    "/cards/{card_id}/schedule", status_code=201, summary="Запланировать свидание из карточки",
+    description="Создаёт совместное свидание и отправляет партнёру запрос на согласование.",
+    responses={
+        400: error_response("Карточка не подходит для планирования. Код: `card_not_schedulable`."),
+        404: CARD_NOT_FOUND,
+        409: error_response("Нет партнёра или ключ запроса использован с другим телом."),
+    },
+)
+async def schedule_card(
+    card_id: CardId,
+    payload: Annotated[EventCreate, Body(openapi_examples={"date": {"value": {
+        "summary": "Ужин",
+        "start": {"date_time": "2027-01-20T19:00:00+05:00"},
+        "end": {"date_time": "2027-01-20T21:00:00+05:00"},
+    }}})],
+    key: RequestKey = None,
+    user: User = Depends(get_current_user),
+    couple: Couple = Depends(get_current_couple),
+    db: AsyncSession = Depends(get_db),
+) -> EventRead:
+    return await date_service.create(
+        db, couple, user.id, payload.model_copy(update={"card_id": card_id, "kind": "date"}), key,
+    )

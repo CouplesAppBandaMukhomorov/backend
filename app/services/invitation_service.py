@@ -16,7 +16,7 @@ from app.models.invitation import Invitation, InvitationStatus
 from app.models.user import User
 from app.schemas.invitation import InvitationAcceptResponse, InvitationPreview, InvitationRead
 from app.schemas.user import UserShort
-from app.services import couple_service, wishlist_service
+from app.services import reminder_service, couple_service, wishlist_service
 
 CODE_ALPHABET = string.ascii_uppercase + string.digits
 CODE_LENGTH = 8
@@ -156,7 +156,12 @@ async def accept_invitation(db: AsyncSession, user: User, code: str) -> Invitati
     if await couple_service.get_membership(db, user.id) is not None:
         raise Conflict("You are already in a couple", code="already_in_couple")
 
-    await db.execute(select(Couple).where(Couple.id == invitation.couple_id).with_for_update())
+    couple = await db.scalar(select(Couple).where(Couple.id == invitation.couple_id).with_for_update())
+    if couple is None:
+        raise NotFound("Invitation not found", code="invitation_not_found")
+    await db.refresh(invitation)
+    if invitation.status != InvitationStatus.PENDING.value:
+        raise Conflict("Invitation is no longer active", code="invitation_not_active")
     if await couple_service.count_members(db, invitation.couple_id) >= 2:
         raise Conflict("This couple already has two members", code="couple_is_full")
 
@@ -172,6 +177,7 @@ async def accept_invitation(db: AsyncSession, user: User, code: str) -> Invitati
     invitation.status = InvitationStatus.ACCEPTED.value
     invitation.responded_at = utcnow()
     try:
+        await reminder_service.reconcile_dates(db, couple)
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()

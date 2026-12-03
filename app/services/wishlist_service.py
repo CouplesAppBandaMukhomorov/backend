@@ -7,6 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
 from app.core.errors import BadRequest, Forbidden, NotFound
+from app.models.buildin import DateAgreement
+from app.models.calendar_event import CalendarEvent
 from app.models.couple import CoupleMember
 from app.models.wishlist import (
     CardPriority,
@@ -25,6 +27,7 @@ from app.schemas.wishlist import (
     FolderRead,
     FolderUpdate,
 )
+from app.services import activity_service
 
 PERSONAL_WISHLIST = "personal_wishlist"
 SHARED_PRESETS = (
@@ -248,8 +251,11 @@ async def list_cards(
     archived: bool | None,
     limit: int,
     offset: int,
+    is_activity: bool | None = None,
 ) -> list[CardRead]:
     query, visible_status = card_query(access)
+    if is_activity is not None:
+        query = query.where(WishlistCard.is_activity.is_(is_activity))
     if folder_id is not None:
         await load_folder(access, folder_id)
         query = query.where(WishlistCard.folder_id == folder_id)
@@ -274,7 +280,9 @@ async def list_cards(
         .limit(limit)
         .offset(offset)
     )
-    return [card_read(card, status) for card, status in results]
+    cards = [card_read(card, status) for card, status in results]
+    await attach_events(access, cards)
+    return cards
 
 
 def card_read(card: WishlistCard, visible_status: str) -> CardRead:
@@ -296,9 +304,28 @@ async def load_card(
     return card, visible_status
 
 
+async def attach_events(access: WishlistAccess, cards: list[CardRead]) -> None:
+    if not cards:
+        return
+    by_id = {card.id: card for card in cards}
+    rows = await access.db.execute(
+        select(CalendarEvent.id, CalendarEvent.card_id)
+        .join(DateAgreement, DateAgreement.event_id == CalendarEvent.id)
+        .where(
+            CalendarEvent.couple_id == access.couple_id, CalendarEvent.card_id.in_(by_id),
+            CalendarEvent.payload.is_not(None),
+            or_(DateAgreement.author_id == access.user_id, DateAgreement.partner_id == access.user_id),
+        ).order_by(CalendarEvent.starts_at, CalendarEvent.id)
+    )
+    for event_id, card_id in rows:
+        by_id[card_id].event_ids.append(event_id.hex)
+
+
 async def read_card(access: WishlistAccess, card_id: uuid.UUID) -> CardRead:
     card, visible_status = await load_card(access, card_id)
-    return card_read(card, visible_status)
+    result = card_read(card, visible_status)
+    await attach_events(access, [result])
+    return result
 
 
 def require_changes(changes: dict) -> None:
@@ -325,7 +352,14 @@ def validate_card_fields(
         raise BadRequest("Invalid price range", code="wishlist_invalid_price")
 
 
-async def create_card(access: WishlistAccess, payload: CardCreate) -> CardRead:
+async def create_card(
+    access: WishlistAccess, payload: CardCreate, key: str | None = None,
+) -> CardRead:
+    replay, previous = await activity_service.replay(
+        access.db, access.user_id, f"card-create:{access.couple_id}", key, payload.model_dump(mode="json"),
+    )
+    if previous is not None:
+        return await read_card(access, uuid.UUID(previous.object_id))
     folder = await load_folder(access, payload.folder_id)
     require_can_add(access, folder)
     fields = payload.model_dump(exclude={"is_activity"})
@@ -336,6 +370,15 @@ async def create_card(access: WishlistAccess, payload: CardCreate) -> CardRead:
     card = WishlistCard(author_id=access.user_id, is_activity=activity, **fields)
     access.db.add(card)
     await access.db.flush()
+    if replay is not None:
+        replay.object_id = str(card.id)
+        access.db.add(replay)
+    if not folder.is_private:
+        partner = await activity_service.partner_id(access.db, access.couple_id, access.user_id)
+        await activity_service.record(
+            access.db, access.couple_id, access.user_id, partner,
+            "idea_created", "card", str(card.id), f"idea:{card.id}",
+        )
     result = await read_card(access, card.id)
     await access.db.commit()
     return result

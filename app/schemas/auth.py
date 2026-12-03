@@ -1,6 +1,6 @@
 from datetime import date
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import SecretStr, BaseModel, ConfigDict, EmailStr, Field
 
 
 class RegisterRequest(BaseModel):
@@ -41,6 +41,9 @@ class LoginRequest(BaseModel):
 
 
 class GoogleLoginRequest(BaseModel):
+    current_password: SecretStr | None = Field(
+        default=None, description="Пароль существующего аккаунта при первой привязке Google.",
+    )
     id_token: str = Field(
         min_length=1,
         description="`id_token` из Google Sign-In. Календарные права здесь не нужны.",

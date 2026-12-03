@@ -7,8 +7,9 @@ from app.api.deps import get_current_user
 from app.api.openapi import error_response
 from app.core.errors import Conflict
 from app.db.session import get_db
-from app.models.couple import CoupleMember
+from app.models.couple import Couple, CoupleMember
 from app.models.user import User
+from app.schemas.buildin import EmailChangeConfirm, EmailChangeRequest
 from app.schemas.questionnaire import CoupleMemberQuestionnaire
 from app.schemas.user import (
     COUPLE_QUESTIONNAIRE_VERSION_EXAMPLE,
@@ -16,7 +17,7 @@ from app.schemas.user import (
     UserRead,
     UserUpdate,
 )
-from app.services import auth_service, couple_service, questionnaire_service
+from app.services import auth_service, couple_service, email_service, questionnaire_service, reminder_service
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -114,6 +115,7 @@ async def update_me(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> UserRead:
+    await db.refresh(user, with_for_update=True)
     changes = payload.model_dump(exclude_unset=True)
     questionnaire = changes.pop("questionnaire", None)
     couple_questionnaire = changes.pop("couple_questionnaire", None)
@@ -140,6 +142,9 @@ async def update_me(
             )
     else:
         members = await couple_service.get_couple_members(db, user.id)
+    date_membership = None
+    if {"birthday", "display_name"} & changes.keys():
+        date_membership = await couple_service.lock_membership(db, user.id)
     for field, value in changes.items():
         setattr(user, field, value)
     if "questionnaire" in payload.model_fields_set:
@@ -148,6 +153,9 @@ async def update_me(
             if questionnaire is None
             else questionnaire_service.merge_documents(user.questionnaire, questionnaire)
         )
+    if date_membership is not None:
+        couple = await db.get(Couple, date_membership.couple_id)
+        await reminder_service.reconcile_dates(db, couple)
     await db.commit()
     await db.refresh(user)
     return to_user_read(user, members)
@@ -171,3 +179,43 @@ async def change_my_password(
     db: AsyncSession = Depends(get_db),
 ) -> None:
     await auth_service.change_password(db, user, payload.current_password, payload.new_password)
+
+
+@router.post(
+    "/me/email/change", status_code=202,
+    summary="Запросить смену email",
+    description="Проверяет пароль или Google-идентичность и отправляет одноразовый токен на новый адрес.",
+    responses={
+        400: error_response("Неверные данные для подтверждения личности."),
+        403: error_response("Использован другой Google-аккаунт. Код: `google_identity_mismatch`."),
+        409: error_response("Адрес занят. Код: `email_already_registered`."),
+        500: error_response("SMTP не настроен. Код: `email_delivery_unavailable`."),
+    },
+)
+async def request_email_change(
+    payload: Annotated[EmailChangeRequest, Body(openapi_examples={
+        "password": {"value": {"email": "new@example.com", "current_password": "current-password"}},
+    })],
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    await email_service.request_change(db, user, payload)
+
+
+@router.post(
+    "/me/email/confirm", status_code=204,
+    summary="Подтвердить новый email",
+    description="Подтверждает новый адрес токеном из письма. Идентификатор профиля и Google-привязка сохраняются.",
+    responses={
+        400: error_response("Токен недействителен или просрочен. Код: `invalid_email_confirmation`."),
+        409: error_response("Адрес уже занят. Код: `email_already_registered`."),
+    },
+)
+async def confirm_email_change(
+    payload: Annotated[EmailChangeConfirm, Body(openapi_examples={
+        "token": {"value": {"token": "S8xCpV3WN0NDtOoh8C5wGlL7oPnY5bV_k9jpZ0Qnf0Y"}},
+    })],
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    await email_service.confirm_change(db, user, payload.token)

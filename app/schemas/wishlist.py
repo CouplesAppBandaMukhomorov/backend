@@ -198,6 +198,7 @@ class ReactionRead(ReactionInput):
 
 
 class CardRead(CardFields):
+    event_ids: list[str] = Field(default_factory=list, description="Связанные свидания, доступные участнику.")
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID = Field(description="Идентификатор карточки.")

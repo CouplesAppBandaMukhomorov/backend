@@ -137,7 +137,7 @@ async def test_calendar_requires_google_connection(client, make_couple):
 async def test_empty_calendar_without_google(client, make_couple):
     _, headers, _ = await make_couple("owner@example.com")
 
-    response = await client.get("/api/v1/couple/calendar/events", headers=headers)
+    response = await client.get(EVENTS_PATH, headers=headers, params=EVENT_WINDOW)
     assert response.status_code == 200
     assert response.json() == []
 
@@ -577,7 +577,7 @@ async def test_leaving_owner_unlinks_calendar(client, make_couple, connect_googl
     assert remaining.status_code == 200
     assert remaining.json() is None
 
-    events = await client.get("/api/v1/couple/calendar/events", headers=partner_headers)
+    events = await client.get(EVENTS_PATH, headers=partner_headers, params=EVENT_WINDOW)
     assert events.status_code == 200
     assert events.json() == []
 

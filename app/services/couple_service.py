@@ -19,7 +19,7 @@ from app.schemas.questionnaire import (
     CoupleQuestionnaire,
     SelfQuestionnaire,
 )
-from app.services import note_service, questionnaire_service, wishlist_service
+from app.services import date_service, reminder_service, note_service, questionnaire_service, wishlist_service
 
 
 def days_together(together_since: date | None) -> int | None:
@@ -163,6 +163,7 @@ async def create_couple(db: AsyncSession, user: User, payload: CoupleCreate) -> 
     wishlist_service.add_shared_folders(db, couple.id)
     wishlist_service.add_member_folders(db, couple.id, user.id)
     try:
+        await reminder_service.reconcile_dates(db, couple)
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
@@ -176,6 +177,10 @@ async def update_couple(
     payload: CoupleUpdate,
     current_user_id: uuid.UUID,
 ) -> CoupleRead:
+    membership = await lock_membership(db, current_user_id)
+    if membership is None or membership.couple_id != couple.id:
+        raise NotFound("Couple not found", code="couple_not_found")
+    await db.refresh(couple)
     changes = payload.model_dump(exclude_unset=True)
     questionnaire = changes.pop("questionnaire", None)
     if questionnaire is not None:
@@ -190,6 +195,8 @@ async def update_couple(
             couple.questionnaire = questionnaire_service.merge_documents(
                 current.model_dump(exclude_unset=True), questionnaire
             )
+    if {"together_since", "wedding_date", "timezone"} & changes.keys():
+        await reminder_service.reconcile_dates(db, couple)
     await db.commit()
     return to_couple_read(await load_couple(db, couple.id), current_user_id)
 
@@ -200,6 +207,7 @@ async def leave_couple(db: AsyncSession, user: User) -> None:
         raise NotFound("You are not in a couple", code="not_in_couple")
 
     couple_id = membership.couple_id
+    await date_service.close_for_departure(db, couple_id, user.id)
     await wishlist_service.remove_member_folders(db, couple_id, user.id)
     await db.delete(membership)
     await db.flush()
@@ -210,6 +218,8 @@ async def leave_couple(db: AsyncSession, user: User) -> None:
     )
 
     couple = await db.get(Couple, couple_id)
+    if couple is not None:
+        await reminder_service.reconcile_dates(db, couple)
     if couple is not None and couple.calendar_owner_id == user.id:
         couple.calendar_id = None
         couple.calendar_summary = None

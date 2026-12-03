@@ -1,4 +1,7 @@
 from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -34,6 +37,17 @@ class Settings(BaseSettings):
     frontend_redirect_url: str = "http://localhost:3000/google/callback"
 
     invitation_ttl_days: int = 7
+
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_from: str = ""
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_security: Literal["starttls", "tls", "none"] = "starttls"
+
+    web_push_vapid_private_key: str = ""
+    web_push_vapid_subject: str = ""
+    delivery_poll_seconds: float = Field(default=15, gt=0, le=60)
 
     cors_origins: str = "http://localhost:3000"
 

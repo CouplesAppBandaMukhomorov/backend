@@ -1,3 +1,6 @@
+from app.models.buildin import (
+    Activity, DateAgreement, DeliveryJob, EmailChange, EventMemory, PushSubscription, RequestReplay,
+)
 from app.models.calendar_event import CalendarEvent
 from app.models.calendar_export import CalendarExport
 from app.models.couple import Couple, CoupleMember, CoupleRole
@@ -8,6 +11,13 @@ from app.models.user import User
 from app.models.wishlist import WishlistCard, WishlistComment, WishlistFolder, WishlistReaction
 
 __all__ = [
+    "Activity",
+    "DateAgreement",
+    "DeliveryJob",
+    "EmailChange",
+    "EventMemory",
+    "PushSubscription",
+    "RequestReplay",
     "CalendarEvent",
     "CalendarExport",
     "Couple",

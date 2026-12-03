@@ -6,6 +6,30 @@ from pydantic.json_schema import models_json_schema
 from app.schemas.errors import ErrorResponse, ValidationErrorResponse
 
 ERROR_CODES: dict[str, tuple[int, str]] = {
+    "automatic_event_read_only": (403, "Важную дату изменяют в профиле участника или пары."),
+    "card_not_schedulable": (400, "Карточка недоступна для планирования по статусу или признаку активности."),
+    "date_forbidden": (403, "Действие доступно только автору свидания или его партнёру согласно роли."),
+    "date_not_finished": (409, "Подтверждённое свидание ещё не закончилось либо не было подтверждено."),
+    "date_not_found": (404, "Свидание отсутствует или недоступно участнику."),
+    "date_transition_conflict": (409, "Переход из текущего состояния согласования недопустим."),
+    "date_version_conflict": (409, "Загрузите событие заново и отправьте актуальную версию."),
+    "google_instance_missing": (502, "Google не вернул вхождение серии с указанным исходным временем."),
+    "idempotency_conflict": (409, "Повторный запрос использует прежний ключ с другим payload."),
+    "invalid_cursor": (400, "Используйте next_cursor из предыдущей страницы."),
+    "invalid_date_event": (400, "Свидание должно быть одиночным совместным событием."),
+    "invalid_event_owner": (400, "Владельцем персонального события может быть участник пары."),
+    "invalid_event_scope": (400, "Измените настройки повторения или принадлежности на уровне серии."),
+    "invalid_photo_url": (400, "Превышена допустимая длина URL фотографии."),
+    "invalid_recurrence": (400, "Дата окончания повторов предшествует первому событию."),
+    "notification_not_found": (404, "Уведомление недоступно текущему участнику."),
+    "email_delivery_unavailable": (500, "SMTP для подтверждения смены адреса не настроен."),
+    "google_identity_mismatch": (403, "Google-токен выдан для другого аккаунта."),
+    "invalid_email_confirmation": (400, "Токен смены email недействителен, использован или истёк."),
+    "google_link_proof_required": (409, "Для первой привязки подтвердите вход паролем существующего аккаунта."),
+    "invalid_push_endpoint": (400, "Адрес push-подписки не поддерживается или уже зарегистрирован."),
+    "invalid_push_keys": (400, "Ключи подписки не соответствуют формату Web Push."),
+    "push_subscription_not_found": (404, "Подписка недоступна текущему пользователю."),
+    "empty_search_query": (400, "Введите непустую строку поиска."),
     "invalid_credentials": (401, "Неверный email или пароль либо у аккаунта нет пароля, потому что он создан через Google."),
     "missing_token": (401, "Заголовок `Authorization` не передан."),
     "invalid_token": (401, "Access-токен повреждён, истёк или передан не тот тип токена (например, refresh вместо access)."),
@@ -62,6 +86,11 @@ def _error_table() -> str:
 API_DESCRIPTION = (
     "Бэкенд приложения для пар: регистрация, пары один-к-одному, приглашения и общий календарь, "
     "с возможностью подключения Google Calendar.\n"
+    "\nСвидания и обычные события различаются полем `kind`. Для планирования из Копилки передайте `card_id`. "
+    "Переходы согласования защищены `version`, повторы создания и отправки ответа — заголовком `Idempotency-Key`.\n"
+    "Локальные напоминания, Web Push и подтверждение email обрабатывает `python -m app.worker`. "
+    "Для Web Push задайте `WEB_PUSH_VAPID_PRIVATE_KEY` и `WEB_PUSH_VAPID_SUBJECT`. "
+    "Для отправки письма задайте `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM` и `SMTP_SECURITY`.\n"
     "\n"
     "## Что нужно знать перед началом\n"
     "\n"
@@ -220,6 +249,9 @@ API_DESCRIPTION = (
 )
 
 TAGS_METADATA = [
+    {"name": "notifications", "description": "Уведомления и управление Web Push."},
+    {"name": "activity", "description": "Лента доступных действий в пространстве пары."},
+    {"name": "search", "description": "Поиск по карточкам, календарю и заметкам пары."},
     {
         "name": "auth",
         "description": (

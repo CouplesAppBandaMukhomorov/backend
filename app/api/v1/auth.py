@@ -87,7 +87,7 @@ async def login(
     description=(
         "Принимает `id_token`, который фронт получает из Google Sign-In.\n\n"
         "Если аккаунта с таким email нет, он создаётся. Если аккаунт создан по паролю, "
-        "Google-идентичность привяжется к нему, и пароль продолжит работать.\n\n"
+        "для привязки укажите `current_password`. Пароль продолжит работать.\n\n"
         "Скоупы календаря здесь **не запрашиваются**: это только вход. Доступ к календарю "
         "подключается отдельно через `GET /google/connect`."
     ),
@@ -96,6 +96,7 @@ async def login(
             "`id_token` недействителен, истёк, выдан другому приложению или email не подтверждён. "
             "Коды: `invalid_google_token`, `google_email_not_verified`."
         ),
+        409: error_response("Нужно подтвердить существующий аккаунт. Код: `google_link_proof_required`."),
         500: error_response(
             "На бэкенде не задан `GOOGLE_CLIENT_ID`. Код: `google_login_not_configured`."
         ),
@@ -115,7 +116,8 @@ async def login_with_google(
     ],
     db: AsyncSession = Depends(get_db),
 ) -> TokenPair:
-    return await auth_service.login_with_google(db, payload.id_token)
+    proof = payload.current_password.get_secret_value() if payload.current_password else None
+    return await auth_service.login_with_google(db, payload.id_token, proof)
 
 
 @router.post(

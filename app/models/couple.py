@@ -25,6 +25,7 @@ class Couple(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     wedding_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     questionnaire: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     timezone: Mapped[str] = mapped_column(String(64), nullable=False, default="UTC")
+    reminders_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     calendar_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     calendar_summary: Mapped[str | None] = mapped_column(String(255), nullable=True)
     calendar_owner_id: Mapped[uuid.UUID | None] = mapped_column(

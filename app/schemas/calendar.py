@@ -131,7 +131,39 @@ class EventReminders(BaseModel):
         return self
 
 
+class EventRecurrence(BaseModel):
+    frequency: Literal["daily", "weekly", "monthly", "yearly"] = Field(description="Период повторения.")
+    interval: int = Field(default=1, ge=1, le=365, description="Шаг между повторами в единицах frequency.")
+    count: int | None = Field(default=None, ge=1, le=5000, description="Максимальное число вхождений серии.")
+    until: DateType | None = Field(default=None, description="Последняя допустимая локальная дата вхождения включительно.")
+
+    @model_validator(mode="after")
+    def validate_limit(self) -> "EventRecurrence":
+        if self.count is not None and self.until is not None:
+            raise ValueError("Specify only one of count and until")
+        return self
+
+
+class AgreementRead(BaseModel):
+    status: Literal["pending", "proposed", "confirmed", "declined", "closed"] = Field(description="Состояние согласования свидания.")
+    version: int = Field(description="Версия для следующего вызова изменения.")
+    author_id: uuid.UUID = Field(description="Участник, создавший свидание.")
+    partner_id: uuid.UUID = Field(description="Партнёр, которому отправили запрос.")
+    comment: str | None = Field(default=None, description="Комментарий к последнему ответу или предложению.")
+    proposed_start: EventDateTime | None = Field(default=None, description="Начало из текущего предложения.")
+    proposed_end: EventDateTime | None = Field(default=None, description="Окончание из текущего предложения.")
+    proposed_card_id: uuid.UUID | None = Field(default=None, description="Карточка из предложения, если она доступна зрителю.")
+
+
 class EventBase(BaseModel):
+    ownership: Literal["couple", "personal"] | None = Field(
+        default=None, description="Принадлежность события. Персональное событие видно паре."
+    )
+    owner_id: uuid.UUID | None = Field(default=None, description="Владелец персонального события.")
+    recurrence: EventRecurrence | None = Field(
+        default=None, description="Настройки серии. При правке серии null отключает повторы."
+    )
+
     summary: str | None = Field(
         default=None,
         max_length=1024,
@@ -161,7 +193,7 @@ class EventBase(BaseModel):
     )
     reminders: EventReminders | None = Field(
         default=None,
-        description="Настройки напоминаний для Google Calendar. В локальном календаре сохраняются для переноса.",
+        description="Настройки напоминаний. Локальный календарь доставляет их через центр уведомлений и Web Push.",
     )
     attendees: list[EmailStr] | None = Field(
         default=None,
@@ -182,6 +214,8 @@ class EventBase(BaseModel):
 
 
 class EventCreate(EventBase):
+    card_id: uuid.UUID | None = Field(default=None, description="Идея из Копилки для свидания.")
+    kind: Literal["event", "date"] = Field(default="event", description="Тип события.")
     model_config = ConfigDict(
         json_schema_extra={
             "examples": [
@@ -227,6 +261,8 @@ class EventCreate(EventBase):
 
 
 class EventUpdate(EventBase):
+    card_id: uuid.UUID | None = Field(default=None, description="Новая идея для свидания.")
+    version: int | None = Field(default=None, ge=1, description="Текущая версия согласования.")
     model_config = ConfigDict(
         json_schema_extra={
             "examples": [
@@ -252,6 +288,15 @@ class EventUpdate(EventBase):
 
 
 class EventRead(BaseModel):
+    kind: Literal["event", "date", "important_date"] = Field(default="event", description="Обычное событие, свидание или автоматически добавленная дата.")
+    ownership: Literal["couple", "personal"] = Field(default="couple", description="Принадлежность события участнику или паре.")
+    owner_id: uuid.UUID | None = Field(default=None, description="Идентификатор владельца персонального события.")
+    color_id: str = Field(default="5", description="Отображаемый цвет из палитры календаря, по умолчанию 5 для пары.")
+    recurrence: list[str] | None = Field(default=None, description="Правило RRULE, для одиночных событий null.")
+    reminders: EventReminders | None = Field(default=None, description="Настройки напоминаний события.")
+    card_id: uuid.UUID | None = Field(default=None, description="Идентификатор связанной карточки, если она доступна зрителю.")
+    agreement: AgreementRead | None = Field(default=None, description="Согласование, заполнено для свиданий.")
+
     model_config = ConfigDict(
         json_schema_extra={
             "examples": [

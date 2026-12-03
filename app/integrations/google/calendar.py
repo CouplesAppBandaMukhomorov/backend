@@ -5,6 +5,7 @@ from app.core.errors import GoogleApiError
 
 MAX_PAGES = 20
 EXPORT_PROPERTY = "couplesLocalExport"
+SCOPE_PROPERTY = "couplesScope"
 
 
 class _DuplicateEvent(Exception):
@@ -67,17 +68,22 @@ class GoogleCalendarClient:
     async def get_calendar(self, calendar_id: str) -> dict:
         return await self._request("GET", f"/calendars/{calendar_id}")
 
-    async def list_events(self, calendar_id: str, time_min: str, time_max: str) -> list[dict]:
+    async def list_events(
+        self, calendar_id: str, time_min: str, time_max: str | None, *, search: str | None = None,
+    ) -> list[dict]:
         events: list[dict] = []
         page_token: str | None = None
         for _ in range(MAX_PAGES):
             params: dict[str, str] = {
                 "timeMin": time_min,
-                "timeMax": time_max,
                 "singleEvents": "true",
                 "orderBy": "startTime",
                 "maxResults": "250",
             }
+            if time_max:
+                params["timeMax"] = time_max
+            if search:
+                params["q"] = search
             if page_token:
                 params["pageToken"] = page_token
             data = await self._request("GET", f"/calendars/{calendar_id}/events", params=params)
@@ -100,14 +106,20 @@ class GoogleCalendarClient:
         body = {
             **payload,
             "id": event_id,
-            "extendedProperties": {"private": {EXPORT_PROPERTY: export_id}},
+            "extendedProperties": {"private": {EXPORT_PROPERTY: export_id, SCOPE_PROPERTY: legacy_marker}},
         }
         try:
             await self._request("POST", events_url, json=body, conflict_is_duplicate=True)
         except _DuplicateEvent:
             existing = await self.get_event(calendar_id, event_id)
             properties = (existing.get("extendedProperties") or {}).get("private", {})
-            if properties.get(EXPORT_PROPERTY) not in (export_id, legacy_marker):
+            scope = properties.get(SCOPE_PROPERTY)
+            same_couple = (
+                scope == legacy_marker
+                if scope is not None
+                else properties.get(EXPORT_PROPERTY) in (export_id, legacy_marker)
+            )
+            if not same_couple:
                 raise GoogleApiError("Google event ID is already in use")
             await self._request("PUT", f"{events_url}/{event_id}", json=body)
 
@@ -135,3 +147,27 @@ class GoogleCalendarClient:
 
     async def delete_event(self, calendar_id: str, event_id: str) -> None:
         await self._request("DELETE", f"/calendars/{calendar_id}/events/{event_id}")
+
+
+    async def get_occurrence(self, calendar_id: str, event_id: str, original: str) -> dict:
+        data = await self._request(
+            "GET", f"/calendars/{calendar_id}/events/{event_id}/instances",
+            params={"originalStart": original, "showDeleted": "true"},
+        )
+        items = data.get("items", [])
+        if not items:
+            raise GoogleApiError("Google recurring instance was not found", code="google_instance_missing")
+        return items[0]
+
+    async def update_occurrence(
+        self, calendar_id: str, event_id: str, original: str, patch: dict | None,
+    ) -> None:
+        instance = await self.get_occurrence(calendar_id, event_id, original)
+        if patch is None:
+            if instance.get("status") != "cancelled":
+                await self.update_event(calendar_id, instance["id"], {"status": "cancelled"})
+        else:
+            await self.update_event(calendar_id, instance["id"], patch)
+
+    async def delete_managed_event(self, calendar_id: str, event_id: str) -> None:
+        await self._request("DELETE", f"/calendars/{calendar_id}/events/{event_id}", ignore_missing=True)

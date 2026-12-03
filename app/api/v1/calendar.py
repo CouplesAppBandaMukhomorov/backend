@@ -1,7 +1,7 @@
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Body, Depends, Path, Query, Response, status
+from fastapi import APIRouter, Body, Depends, Header, Path, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_couple, get_current_user
@@ -9,6 +9,7 @@ from app.api.openapi import error_response
 from app.db.session import get_db
 from app.models.couple import Couple
 from app.models.user import User
+from app.schemas.buildin import DateReply, MemoryRead, MemoryWrite
 from app.schemas.calendar import (
     CalendarLink,
     CalendarLinkRequest,
@@ -16,9 +17,16 @@ from app.schemas.calendar import (
     EventRead,
     EventUpdate,
 )
-from app.services import calendar_service
+from app.services import calendar_service, date_service
 
 router = APIRouter(prefix="/couple/calendar", tags=["calendar"])
+RequestKey = Annotated[str | None, Header(
+    alias="Idempotency-Key", min_length=1, max_length=128,
+    description="Повторите этот ключ при повторной отправке того же запроса.", examples=["schedule-unique-key"],
+)]
+Scope = Annotated[Literal["series", "occurrence"] | None, Query(
+    description="При ID вхождения явно выберите правку серии или только вхождения.", examples=["series"],
+)]
 
 COUPLE_NOT_FOUND = error_response(
     "Пользователь не состоит в паре, поэтому календаря у него нет. Код: `couple_not_found`."
@@ -30,10 +38,6 @@ GOOGLE_RECONNECT_REQUIRED = error_response(
 GOOGLE_ACCESS_DENIED = error_response("Google отказал в доступе. Код: `google_access_denied`.")
 GOOGLE_UNAVAILABLE = error_response("Ошибка Google Calendar API. Код: `google_api_error`.")
 EVENT_NOT_FOUND = error_response("Событие не найдено или недоступно. Код: `calendar_not_found`.")
-INVALID_EVENT_TIME = error_response(
-    "Для начала и конца укажите один формат времени. Конец должен быть позже начала. "
-    "Код: `invalid_event_time`."
-)
 EVENT_ID_PATH = Path(
     description=(
         "Идентификатор события из ответов `GET /couple/calendar/events` или "
@@ -83,7 +87,7 @@ async def read_link(couple: Couple = Depends(get_current_couple)) -> CalendarLin
         "это важно, потому что дальше бэкенд работает токеном владельца календаря, "
         "а не того, кто нажимает кнопку в интерфейсе.\n\n"
         "При привязке все локальные события переносятся в выбранный календарь. После успешного "
-        "переноса события читаются и пишутся в Google. При сбое приложение сохраняет локальные "
+        "переноса события читаются в Google, а данные согласования хранятся в PostgreSQL. При сбое приложение сохраняет локальные "
         "события, а запрос к тому же календарю можно повторить без дублей. При выборе другого "
         "календаря приложение сначала очистит копии незавершённого переноса в прежнем календаре."
     ),
@@ -127,8 +131,8 @@ async def link_calendar(
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Отвязать календарь",
     description=(
-        "Переключает пару на локальный календарь. Перенесённые и созданные в Google события "
-        "остаются там. Google-аккаунт остаётся подключённым."
+        "Переключает пару на локальный календарь. Свидания и серии приложения остаются доступны. "
+        "Копии событий в Google сохраняются. Google-аккаунт остаётся подключённым."
     ),
     responses={404: COUPLE_NOT_FOUND},
 )
@@ -150,9 +154,9 @@ async def unlink_calendar(
         "- Повторяющиеся события возвращаются развёрнутыми, по объекту на вхождение, "
         "отсортированными по началу.\n"
         "- Отменённые события в ответ не попадают.\n"
-        "- Максимум 5000 событий за запрос, пагинации нет — сужайте окно.\n\n"
-        "Изменения, сделанные партнёром прямо в Google Calendar, будут видны здесь при "
-        "следующем запросе: фоновой синхронизации и вебхуков нет."
+        "- Максимум 5000 событий за запрос. `upcoming=true` возвращает до одного совместного события.\n\n"
+        "Изменения, сделанные прямо в Google Calendar, будут видны при следующем чтении. "
+        "Свидания, серии и важные даты синхронизируются из приложения через фоновые задачи."
     ),
     responses={
         400: error_response("`time_max` не больше `time_min`. Код: `invalid_time_range`."),
@@ -165,10 +169,14 @@ async def unlink_calendar(
 async def list_events(
     time_min: Annotated[datetime | None, TIME_MIN_QUERY] = None,
     time_max: Annotated[datetime | None, TIME_MAX_QUERY] = None,
+    upcoming: Annotated[bool, Query(description="Только ближайшее совместное событие.", examples=[True])] = False,
+    user: User = Depends(get_current_user),
     couple: Couple = Depends(get_current_couple),
     db: AsyncSession = Depends(get_db),
 ) -> list[EventRead]:
-    return await calendar_service.list_events(db, couple, time_min, time_max)
+    result = await calendar_service.list_events(db, couple, time_min, time_max, user.id, upcoming=upcoming)
+    await db.commit()
+    return result
 
 
 @router.post(
@@ -178,7 +186,8 @@ async def list_events(
     summary="Создать событие",
     description=(
         "Создаёт событие в календаре пары. Если привязан Google-календарь, событие сразу "
-        "появится в Google Calendar.\n\n"
+        "появится в Google Calendar. Свидания и серии синхронизируются фоновым процессом.\n\n"
+        "Передайте `kind: date` для согласования с партнёром и `card_id` для связи с идеей.\n\n"
         "Правила времени:\n"
         "- в `start` и `end` нужно ровно одно из `date` или `date_time`;\n"
         "- `date` создаёт событие на весь день, при этом `end` в Google исключающий: "
@@ -187,10 +196,10 @@ async def list_events(
         "в таймзоне пары."
     ),
     responses={
-        400: INVALID_EVENT_TIME,
+        400: error_response("Недопустимое время, принадлежность, серия или карточка."),
         403: GOOGLE_ACCESS_DENIED,
-        404: COUPLE_NOT_FOUND,
-        409: GOOGLE_RECONNECT_REQUIRED,
+        404: error_response("Пара или карточка недоступны. Коды: `couple_not_found`, `wishlist_card_not_found`."),
+        409: error_response("Нет партнёра, конфликт ключа запроса или Google требует подключения."),
         502: GOOGLE_UNAVAILABLE,
     },
 )
@@ -228,10 +237,12 @@ async def create_event(
             }
         ),
     ],
+    key: RequestKey = None,
+    user: User = Depends(get_current_user),
     couple: Couple = Depends(get_current_couple),
     db: AsyncSession = Depends(get_db),
 ) -> EventRead:
-    return await calendar_service.create_event(db, couple, payload)
+    return await calendar_service.create_event(db, couple, payload, user.id, key)
 
 
 @router.get(
@@ -251,10 +262,13 @@ async def create_event(
 )
 async def read_event(
     event_id: Annotated[str, EVENT_ID_PATH],
+    user: User = Depends(get_current_user),
     couple: Couple = Depends(get_current_couple),
     db: AsyncSession = Depends(get_db),
 ) -> EventRead:
-    return await calendar_service.get_event(db, couple, event_id)
+    result = await calendar_service.get_event(db, couple, event_id, user.id)
+    await db.commit()
+    return result
 
 
 @router.patch(
@@ -265,16 +279,16 @@ async def read_event(
         "Частичное обновление: меняются только переданные поля.\n\n"
         "Очистить `description` или `location` нельзя, их можно только заменить. "
         "Пустое тело вернёт `400` с кодом `empty_update`.\n\n"
-        "Для события из серии меняется только это вхождение, вся серия целиком — нет."
+        "ID вхождения меняет вхождение. Используйте ID серии или `scope=series` для всей серии."
     ),
     responses={
         400: error_response(
             "В теле нет полей для изменения или неверно задано начало и окончание. "
             "Коды: `empty_update`, `invalid_event_time`."
         ),
-        403: GOOGLE_ACCESS_DENIED,
+        403: error_response("Нет права на запись в Google, автоматическую дату или изменение свидания."),
         404: EVENT_NOT_FOUND,
-        409: GOOGLE_RECONNECT_REQUIRED,
+        409: error_response("Google требует подключения либо версия или состояние свидания изменились."),
         502: GOOGLE_UNAVAILABLE,
     },
 )
@@ -293,10 +307,12 @@ async def update_event(
             }
         ),
     ],
+    scope: Scope = None,
+    user: User = Depends(get_current_user),
     couple: Couple = Depends(get_current_couple),
     db: AsyncSession = Depends(get_db),
 ) -> EventRead:
-    return await calendar_service.update_event(db, couple, event_id, payload)
+    return await calendar_service.update_event(db, couple, event_id, payload, user.id, scope)
 
 
 @router.delete(
@@ -305,19 +321,100 @@ async def update_event(
     summary="Удалить событие",
     description=(
         "Удаляет событие из календаря пары. Тело ответа пустое.\n\n"
-        "Для события из серии удаляется только это вхождение."
+        "ID вхождения удаляет вхождение. Для серии укажите ID серии или `scope=series`."
     ),
     responses={
-        403: GOOGLE_ACCESS_DENIED,
+        400: error_response("Для `scope=occurrence` нужен ID вхождения. Код: `invalid_event_scope`."),
+        403: error_response("Нет права на запись в Google, удаление автоматической даты или чужого свидания."),
         404: EVENT_NOT_FOUND,
-        409: GOOGLE_RECONNECT_REQUIRED,
+        409: error_response("Google требует подключения либо версия согласования изменилась."),
         502: GOOGLE_UNAVAILABLE,
     },
 )
 async def delete_event(
     event_id: Annotated[str, EVENT_ID_PATH],
+    scope: Scope = None,
+    version: Annotated[int | None, Query(ge=1, description="Версия согласования свидания.", examples=[2])] = None,
+    user: User = Depends(get_current_user),
     couple: Couple = Depends(get_current_couple),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    await calendar_service.delete_event(db, couple, event_id)
+    await calendar_service.delete_event(db, couple, event_id, user.id, scope, version)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+DATE_CONFLICT = error_response(
+    "Версия устарела, переход недопустим или свидание ещё не закончилось. "
+    "Коды: `date_version_conflict`, `date_transition_conflict`, `date_not_finished`."
+)
+
+
+@router.post(
+    "/events/{event_id}/agreement",
+    summary="Ответить на свидание или предложение",
+    description="Партнёр подтверждает, отклоняет или предлагает изменения. Автор принимает или отклоняет предложение.",
+    responses={
+        400: error_response("Предложено уже закончившееся свидание. Код: `invalid_date_event`."),
+        403: error_response("Действие недоступно. Код: `date_forbidden`."),
+        404: EVENT_NOT_FOUND,
+        409: DATE_CONFLICT,
+    },
+)
+async def reply_date(
+    event_id: Annotated[str, EVENT_ID_PATH],
+    payload: Annotated[DateReply, Body(openapi_examples={
+        "confirm": {"value": {"action": "confirm", "version": 1}},
+        "propose": {"value": {"action": "propose", "version": 1, "comment": "Давай после работы."}},
+    })],
+    key: RequestKey = None,
+    user: User = Depends(get_current_user),
+    couple: Couple = Depends(get_current_couple),
+    db: AsyncSession = Depends(get_db),
+) -> EventRead:
+    return await date_service.reply(db, couple, user.id, event_id, payload, key)
+
+
+@router.post(
+    "/events/{event_id}/complete", status_code=204, summary="Отметить идею выполненной",
+    description="После окончания подтверждённого свидания отправляет доступную связанную карточку в архив.",
+    responses={404: EVENT_NOT_FOUND, 409: DATE_CONFLICT},
+)
+async def complete_date(
+    event_id: Annotated[str, EVENT_ID_PATH],
+    user: User = Depends(get_current_user),
+    couple: Couple = Depends(get_current_couple),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    await date_service.complete(db, couple, user.id, event_id)
+    return Response(status_code=204)
+
+
+@router.get(
+    "/events/{event_id}/memories", summary="Прочитать воспоминания о свидании",
+    description="Возвращает отзывы участников после окончания подтверждённого свидания.",
+    responses={404: EVENT_NOT_FOUND, 409: DATE_CONFLICT},
+)
+async def read_memories(
+    event_id: Annotated[str, EVENT_ID_PATH],
+    user: User = Depends(get_current_user),
+    couple: Couple = Depends(get_current_couple),
+    db: AsyncSession = Depends(get_db),
+) -> list[MemoryRead]:
+    return await date_service.memories(db, couple, user.id, event_id)
+
+
+@router.put(
+    "/events/{event_id}/memories/me", summary="Сохранить своё воспоминание",
+    description="После подтверждённого свидания сохраните оценку от 1 до 5, отзыв и необязательный URL фото.",
+    responses={404: EVENT_NOT_FOUND, 409: DATE_CONFLICT},
+)
+async def save_memory(
+    event_id: Annotated[str, EVENT_ID_PATH],
+    payload: Annotated[MemoryWrite, Body(openapi_examples={
+        "review": {"value": {"rating": 5, "review": "Ужин получился отличным."}},
+    })],
+    user: User = Depends(get_current_user),
+    couple: Couple = Depends(get_current_couple),
+    db: AsyncSession = Depends(get_db),
+) -> MemoryRead:
+    return await date_service.save_memory(db, couple, user.id, event_id, payload)

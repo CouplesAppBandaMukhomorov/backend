@@ -20,6 +20,22 @@ jobs:
   test:
     name: tests
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: couple
+          POSTGRES_PASSWORD: couple
+          POSTGRES_DB: couple_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U couple"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql+asyncpg://couple:couple@127.0.0.1:5432/couple_test
     steps:
       - uses: actions/checkout@v4
 
@@ -31,6 +47,9 @@ jobs:
 
       - name: Install dependencies
         run: pip install -e ".[dev]"
+
+      - name: Apply migrations to PostgreSQL
+        run: DATABASE_URL="$TEST_DATABASE_URL" alembic upgrade head
 
       - name: Run tests
         run: pytest -q
@@ -99,6 +118,15 @@ jobs:
           FRONTEND_REDIRECT_URL: ${{ vars.FRONTEND_REDIRECT_URL }}
           INVITATION_TTL_DAYS: ${{ vars.INVITATION_TTL_DAYS }}
           CORS_ORIGINS: ${{ vars.CORS_ORIGINS }}
+          SMTP_HOST: ${{ vars.SMTP_HOST }}
+          SMTP_PORT: ${{ vars.SMTP_PORT }}
+          SMTP_FROM: ${{ vars.SMTP_FROM }}
+          SMTP_USERNAME: ${{ vars.SMTP_USERNAME }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          SMTP_SECURITY: ${{ vars.SMTP_SECURITY }}
+          WEB_PUSH_VAPID_PRIVATE_KEY: ${{ secrets.WEB_PUSH_VAPID_PRIVATE_KEY }}
+          WEB_PUSH_VAPID_SUBJECT: ${{ vars.WEB_PUSH_VAPID_SUBJECT }}
+          DELIVERY_POLL_SECONDS: ${{ vars.DELIVERY_POLL_SECONDS }}
         run: bash scripts/render_env.sh > .env
 
       - name: Configure SSH
@@ -137,12 +165,12 @@ jobs:
         run: |
           ssh deploy "cat > '$DEPLOY_PATH/.env' && chmod 600 '$DEPLOY_PATH/.env'" < .env
 
-      - name: Rebuild and restart the api container
+      - name: Rebuild and restart the API and worker
         run: |
           ssh deploy "
             set -e
             cd '$DEPLOY_PATH'
-            docker compose $COMPOSE_FILES up -d --build --no-deps api
+            docker compose $COMPOSE_FILES up -d --build --no-deps api worker
           "
 
       - name: Verify the API is up

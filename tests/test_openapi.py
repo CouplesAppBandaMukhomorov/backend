@@ -80,6 +80,9 @@ def test_root_tags_match_operations(spec):
         "notes",
         "service",
         "wishlists",
+        "notifications",
+        "activity",
+        "search",
     }
 
     used = {tag for _, _, operation in operations(spec) for tag in operation.get("tags", [])}
