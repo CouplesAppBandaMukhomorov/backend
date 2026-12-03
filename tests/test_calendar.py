@@ -157,10 +157,17 @@ async def test_local_calendar_crud_and_pair_access(client, make_couple, register
     assert timed.json()["start"]["date_time"] == "2025-06-02T18:00:00+05:00"
     assert timed.json()["attendees"] == TIMED["attendees"]
     assert timed.json()["html_link"] is None
+    author_id = (await client.get("/api/v1/users/me", headers=owner)).json()["id"]
+    assert timed.json()["created_by"] == author_id
+    assert timed.json()["event_type"] == "shared"
+    assert timed.json()["reminders"] == TIMED["reminders"]
+    assert all_day.json()["reminders"]["use_default"] is True
     timed_path = f"{EVENTS_PATH}/{timed.json()['id']}"
 
     listed = await client.get(EVENTS_PATH, headers=partner, params=EVENT_WINDOW)
     assert [event["id"] for event in listed.json()] == [all_day.json()["id"], timed.json()["id"]]
+    assert listed.json()[1]["created_by"] == author_id
+    assert listed.json()[1]["reminders"] == TIMED["reminders"]
     exclude = await client.get(EVENTS_PATH, headers=partner, params={
         "time_min": "2025-06-02T00:00:00Z", "time_max": "2025-06-02T13:00:00Z",
     })
@@ -174,16 +181,30 @@ async def test_local_calendar_crud_and_pair_access(client, make_couple, register
     edited = await client.patch(timed_path, headers=partner, json={"location": "Home"})
     assert edited.status_code == 200, edited.text
     assert edited.json()["summary"] == TIMED["summary"]
-    assert (await client.get(timed_path, headers=owner)).json()["location"] == "Home"
+    assert edited.json()["created_by"] == author_id
+    assert edited.json()["reminders"] == TIMED["reminders"]
+    for settings in ({"use_default": False, "overrides": []}, {"use_default": True}):
+        edited = await client.patch(timed_path, headers=partner, json={"reminders": settings})
+        assert edited.status_code == 200, edited.text
+        read = await client.get(timed_path, headers=owner)
+        expected = {"overrides": None, **settings}
+        assert edited.json()["reminders"] == read.json()["reminders"] == expected
     assert (await client.delete(timed_path, headers=owner)).status_code == 204
     assert (await client.get(timed_path, headers=partner)).status_code == 404
 
 
-async def test_link_exports_past_events_and_keeps_ids(client, make_couple, connect_google, google_api):
+async def test_link_exports_past_events_and_keeps_ids(client, make_couple, connect_google, google_api, session_factory):
     tokens, headers, _ = await make_couple()
     all_day = await client.post(EVENTS_PATH, headers=headers, json=ALL_DAY)
     timed = await client.post(EVENTS_PATH, headers=headers, json=TIMED)
     assert all_day.status_code == timed.status_code == 201
+    day_id, timed_id = all_day.json()["id"], timed.json()["id"]
+    async with session_factory() as session:
+        legacy = await session.get(CalendarEvent, uuid.UUID(day_id))
+        legacy.payload = {**legacy.payload, "reminders": {}}
+        await session.commit()
+    legacy_view = (await client.get(f"{EVENTS_PATH}/{day_id}", headers=headers)).json()
+    assert legacy_view["reminders"] == {"use_default": False, "overrides": []}
     await connect_google(tokens)
     assert (await client.get(CALENDAR_PATH, headers=headers)).json() is None
     google_api.get(url__startswith=CALENDAR_LIST_URL).mock(return_value=calendar_list_response())
@@ -197,9 +218,9 @@ async def test_link_exports_past_events_and_keeps_ids(client, make_couple, conne
     google_api.post(EVENTS_URL).mock(side_effect=create)
     link = await client.put(CALENDAR_PATH, headers=headers, json={"calendar_id": CALENDAR_ID})
     assert link.status_code == 200, link.text
-    day_id, timed_id = all_day.json()["id"], timed.json()["id"]
     assert set(exported) == {day_id, timed_id}
     assert exported[day_id]["end"] == ALL_DAY["end"]
+    assert exported[day_id]["reminders"] == {"useDefault": False, "overrides": []}
     assert exported[timed_id]["start"] == {
         "dateTime": "2025-06-02T18:00:00+05:00", "timeZone": "Asia/Yekaterinburg",
     }
@@ -207,7 +228,10 @@ async def test_link_exports_past_events_and_keeps_ids(client, make_couple, conne
     assert exported[timed_id]["reminders"]["overrides"] == TIMED["reminders"]["overrides"]
 
     google_api.get(f"{EVENTS_URL}/{timed_id}").mock(return_value=httpx.Response(200, json=exported[timed_id]))
-    assert (await client.get(f"{EVENTS_PATH}/{timed_id}", headers=headers)).json()["id"] == timed_id
+    imported = (await client.get(f"{EVENTS_PATH}/{timed_id}", headers=headers)).json()
+    assert imported["id"] == timed_id
+    assert imported["created_by"] == timed.json()["created_by"]
+    assert imported["reminders"] == TIMED["reminders"]
     revoked = google_api.post("https://oauth2.googleapis.com/revoke").mock(return_value=httpx.Response(200))
     assert (await client.delete("/api/v1/google/connection", headers=headers)).status_code == 204
     assert revoked.call_count == 2
@@ -279,6 +303,7 @@ async def test_retry_export_after_partial_failure(client, make_couple, connect_g
     {"reminders": {"use_default": False, "overrides": [{"method": "sms", "minutes": 15}]}},
     {"reminders": {"use_default": True, "overrides": [{"method": "popup", "minutes": 15}]}},
     {"reminders": {"overrides": [{"method": "popup", "minutes": 40321}]}},
+    {"event_type": "shared", "ownership": "personal"},
 ])
 async def test_local_event_rejects_fields_that_google_cannot_import(client, make_couple, invalid_fields):
     _, headers, _ = await make_couple()
@@ -402,7 +427,7 @@ async def test_events_are_readable_during_export(client, make_couple, connect_go
 
 
 async def test_list_create_update_delete_event(
-    client, make_couple, connect_google, google_api
+    client, make_couple, connect_google, google_api, register, auth_headers,
 ):
     headers = await link_calendar(client, make_couple, connect_google, google_api)
 
@@ -421,10 +446,15 @@ async def test_list_create_update_delete_event(
     assert events[0]["summary"] == "Dinner"
     assert events[0]["is_all_day"] is False
     assert events[0]["attendees"] is None
+    assert events[0]["created_by"] is None
 
-    google_api.post(url__regex=rf"{EVENTS_URL}$").mock(
-        return_value=httpx.Response(200, json=event_payload("evt-new", "Picnic"))
-    )
+    saved = event_payload("evt-new", "Picnic")
+
+    def save_event(request: httpx.Request) -> httpx.Response:
+        saved.update(json.loads(request.content))
+        return httpx.Response(200, json=saved)
+
+    google_api.post(url__regex=rf"{EVENTS_URL}$").mock(side_effect=save_event)
     created = await client.post(
         "/api/v1/couple/calendar/events",
         headers=headers,
@@ -432,32 +462,46 @@ async def test_list_create_update_delete_event(
             "summary": "Picnic",
             "start": {"date_time": "2026-10-14T19:00:00+03:00", "time_zone": "Europe/Moscow"},
             "end": {"date_time": "2026-10-14T21:00:00+03:00", "time_zone": "Europe/Moscow"},
+            "reminders": TIMED["reminders"],
         },
     )
     assert created.status_code == 201, created.text
     assert created.json()["id"] == "evt-new"
     assert created.json()["summary"] == "Picnic"
+    author_id = (await client.get("/api/v1/users/me", headers=headers)).json()["id"]
+    assert created.json()["created_by"] == author_id
+    assert created.json()["reminders"] == TIMED["reminders"]
 
-    google_api.get(url__regex=rf"{EVENTS_URL}/evt-1$").mock(
-        return_value=httpx.Response(200, json=event_payload())
-    )
-    single = await client.get("/api/v1/couple/calendar/events/evt-1", headers=headers)
+    google_api.get(f"{EVENTS_URL}/evt-new").mock(side_effect=lambda _: httpx.Response(200, json=saved))
+    single = await client.get(f"{EVENTS_PATH}/evt-new", headers=headers)
     assert single.status_code == 200
-    assert single.json()["id"] == "evt-1"
+    assert single.json()["created_by"] == author_id
+    assert single.json()["reminders"] == TIMED["reminders"]
 
-    google_api.patch(url__regex=rf"{EVENTS_URL}/evt-1$").mock(
-        return_value=httpx.Response(200, json=event_payload("evt-1", "Dinner updated"))
-    )
+    google_api.patch(f"{EVENTS_URL}/evt-new").mock(side_effect=save_event)
+    disabled = {"use_default": False, "overrides": []}
     updated = await client.patch(
-        "/api/v1/couple/calendar/events/evt-1",
+        f"{EVENTS_PATH}/evt-new",
         headers=headers,
-        json={"summary": "Dinner updated"},
+        json={"summary": "Dinner updated", "reminders": disabled},
     )
     assert updated.status_code == 200
     assert updated.json()["summary"] == "Dinner updated"
+    assert updated.json()["created_by"] == author_id
+    assert updated.json()["reminders"] == disabled
+    assert (await client.get(f"{EVENTS_PATH}/evt-new", headers=headers)).json()["reminders"] == disabled
 
-    google_api.delete(url__regex=rf"{EVENTS_URL}/evt-1$").mock(return_value=httpx.Response(204))
-    deleted = await client.delete("/api/v1/couple/calendar/events/evt-1", headers=headers)
+    partner = auth_headers(await register("partner@example.com"))
+    invitation = await client.post("/api/v1/invitations", headers=headers)
+    joined = await client.post(f"/api/v1/invitations/{invitation.json()['code']}/accept", headers=partner)
+    assert joined.status_code == 200
+    for editor in (headers, partner):
+        personal = await client.patch(f"{EVENTS_PATH}/evt-new", headers=editor, json={"event_type": "personal"})
+        assert personal.status_code == 200, personal.text
+        assert personal.json()["owner_id"] == personal.json()["created_by"] == author_id
+
+    google_api.delete(f"{EVENTS_URL}/evt-new").mock(return_value=httpx.Response(204))
+    deleted = await client.delete(f"{EVENTS_PATH}/evt-new", headers=headers)
     assert deleted.status_code == 204
 
 

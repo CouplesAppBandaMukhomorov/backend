@@ -91,6 +91,8 @@ async def decorate(
     if user_id not in (agreement.author_id, agreement.partner_id):
         return None
     result.kind = "date"
+    result.created_by = agreement.author_id
+    result.reminders = calendar_service.read_reminders(event.payload)
     result.card_id = await visible_card_id(db, event.couple_id, user_id, event.card_id)
     proposal = agreement.proposal or {}
     proposed_id = uuid.UUID(proposal["card_id"]) if proposal.get("card_id") else None
@@ -146,7 +148,11 @@ async def replay_date(
 ) -> EventRead:
     if previous.response is None:
         return await state(db, event, agreement, user_id)
-    result = EventRead.model_validate(previous.response)
+    response = dict(previous.response)
+    if response.get("reminders") is None:
+        response.pop("reminders", None)
+    result = EventRead.model_validate(response)
+    result.created_by = agreement.author_id
     result.card_id = await visible_card_id(db, event.couple_id, user_id, result.card_id)
     result.agreement.proposed_card_id = await visible_card_id(
         db,
@@ -187,7 +193,7 @@ async def create(
         user_id,
         f"calendar-create:{couple.id}",
         request_key,
-        payload.model_dump(mode="json"),
+        payload.model_dump(mode="json", exclude={"event_type"}),
     )
     if previous is not None:
         event, agreement = await get_date(db, couple, user_id, previous.object_id)

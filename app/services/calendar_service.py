@@ -166,7 +166,7 @@ async def _events_for_export(db: AsyncSession, couple_id: uuid.UUID) -> list[tup
                 code="calendar_event_invalid",
             ) from exc
         if fields.reminders is not None:
-            payload["reminders"] = _build_reminders(fields.reminders)
+            payload["reminders"] = _build_reminders(fields.reminders) or {"useDefault": False, "overrides": []}
         prepared.append((event, payload))
     return prepared
 
@@ -247,10 +247,12 @@ def _read_local_event(event: CalendarEvent, raw: dict | None = None) -> EventRea
 def _apply_metadata(event: CalendarEvent, result: EventRead) -> EventRead:
     result.owner_id = event.owner_id
     result.ownership = "personal" if event.owner_id else "couple"
+    result.created_by = event.created_by
     if event.source_key:
         result.kind = "important_date"
+        result.reminders = read_reminders(event.payload)
     if result.recurrence is None and event.payload:
-        result.recurrence = event.payload.get("recurrence")
+        result.recurrence = event.payload.get("recurrence") or None
     return result
 
 
@@ -298,8 +300,18 @@ async def find_event(
     return event, suffix
 
 
-async def apply_google_owner(db: AsyncSession, couple: Couple, raw: dict, result: EventRead) -> None:
+def google_author(couple_id: uuid.UUID, user_id: uuid.UUID) -> dict:
+    return {"extendedProperties": {"private": {"couplesCreatedBy": f"{couple_id.hex}:{user_id.hex}"}}}
+
+
+async def apply_google_metadata(db: AsyncSession, couple: Couple, raw: dict, result: EventRead) -> None:
     metadata = (raw.get("extendedProperties") or {}).get("private", {})
+    author_scope, _, author_id = metadata.get("couplesCreatedBy", "").partition(":")
+    if author_scope == couple.id.hex:
+        try:
+            result.created_by = uuid.UUID(author_id)
+        except ValueError:
+            pass
     if metadata.get("couplesOwnerScope") != couple.id.hex:
         return
     try:
@@ -397,7 +409,7 @@ async def list_events(
                 if read is None:
                     continue
             else:
-                await apply_google_owner(db, couple, item, read)
+                await apply_google_metadata(db, couple, item, read)
             result.append(read)
     if search:
         folded = search.casefold()
@@ -480,7 +492,7 @@ async def get_event(db: AsyncSession, couple: Couple, event_id: str, user_id: uu
         if agreement:
             return await date_service.decorate(db, event, result, user_id, agreement)
     else:
-        await apply_google_owner(db, current, raw, result)
+        await apply_google_metadata(db, current, raw, result)
     return result
 
 
@@ -523,16 +535,21 @@ async def create_event(
     if link is not None and not extended and request_key is None:
         access_token = await google_service.get_access_token(db, link.owner_id, commit=False)
         async with GoogleCalendarClient(access_token) as client:
-            raw = await client.create_event(link.calendar_id, body)
+            raw = await client.create_event(link.calendar_id, {**body, **google_author(couple.id, user_id)})
         await db.commit()
-        return to_event_read(raw)
+        result = to_event_read(raw)
+        result.created_by = user_id
+        return result
 
     replay, previous = await activity_service.replay(
-        db, user_id, f"calendar-create:{couple.id}", request_key, payload.model_dump(mode="json"),
+        db, user_id, f"calendar-create:{couple.id}", request_key,
+        payload.model_dump(mode="json", exclude={"event_type"}),
     )
     if previous is not None:
         return await get_event(db, couple, previous.object_id, user_id)
-    event = CalendarEvent(couple_id=couple.id, keep_local=extended or link is not None or request_key is not None)
+    event = CalendarEvent(
+        couple_id=couple.id, created_by=user_id, keep_local=extended or link is not None or request_key is not None,
+    )
     if extended:
         await set_ownership(db, couple, event, user_id, payload.ownership, payload.owner_id, body)
     _set_local_payload(event, body, couple.timezone)
@@ -545,15 +562,6 @@ async def create_event(
     result = _read_local_event(event)
     await db.commit()
     return result
-
-
-def _merge_update(original: dict, body: dict) -> dict:
-    if "reminders" in body:
-        reminders = {**original.get("reminders", {}), **body["reminders"]}
-        if reminders.get("useDefault"):
-            reminders.pop("overrides", None)
-        body["reminders"] = reminders
-    return {**original, **body}
 
 
 async def update_event(
@@ -598,7 +606,7 @@ async def update_event(
             event.keep_local = True
         if not body:
             raise BadRequest("Nothing to update", code="empty_update")
-        merged = _merge_update(original, body)
+        merged = {**original, **body}
         if occurrence:
             _set_local_payload(CalendarEvent(couple_id=couple.id), merged, couple.timezone)
             overrides = {**(event.exceptions or {}).get(suffix, {}), **body}
@@ -637,9 +645,13 @@ async def update_event(
             if resource.get("recurringEventId"):
                 raise BadRequest("Change recurrence or ownership on the series", code="invalid_event_scope")
         if change_owner:
-            event_options = CalendarEvent(couple_id=couple.id)
+            current = to_event_read(resource)
+            await apply_google_metadata(db, couple, resource, current)
+            event_options = CalendarEvent(couple_id=couple.id, owner_id=current.owner_id)
             await set_ownership(db, couple, event_options, user_id, payload.ownership, payload.owner_id, body)
-            body["extendedProperties"] = {"private": {
+            properties = resource.get("extendedProperties") or {}
+            body["extendedProperties"] = {**properties, "private": {
+                **(properties.get("private") or {}),
                 "couplesOwnerScope": couple.id.hex,
                 "couplesOwner": event_options.owner_id.hex if event_options.owner_id else "",
             }}
@@ -651,7 +663,7 @@ async def update_event(
             raise BadRequest("Nothing to update", code="empty_update")
         raw = await client.update_event(link.calendar_id, event_id, body)
     result = to_event_read(raw)
-    await apply_google_owner(db, couple, raw, result)
+    await apply_google_metadata(db, couple, raw, result)
     await db.commit()
     return result
 
@@ -727,6 +739,8 @@ def google_payload(event: CalendarEvent, agreement: DateAgreement | None, body: 
         }
     if event.source_key is not None:
         return {**body, "reminders": {"useDefault": False, "overrides": []}}
+    if not event.keep_local and event.created_by is not None:
+        return {**body, **google_author(event.couple_id, event.created_by)}
     return body
 
 
@@ -774,7 +788,7 @@ def _build_reminders(reminders: EventReminders) -> dict:
             "overrides": [reminder.model_dump() for reminder in reminders.overrides],
         }
     if reminders.use_default is False:
-        return {"useDefault": False}
+        return {"useDefault": False, "overrides": []}
     return {}
 
 
@@ -789,7 +803,9 @@ def _build_payload(payload: EventCreate | EventUpdate, default_timezone: str) ->
     if payload.attendees is not None:
         body["attendees"] = [{"email": email} for email in payload.attendees]
     if payload.reminders is not None:
-        body["reminders"] = _build_reminders(payload.reminders)
+        reminders = _build_reminders(payload.reminders)
+        if reminders:
+            body["reminders"] = reminders
     if payload.start is not None:
         body["start"] = _build_time(payload.start, default_timezone)
     if payload.end is not None:
@@ -807,6 +823,17 @@ def read_time(value: dict) -> EventDateTime:
     )
 
 
+def read_reminders(raw: dict) -> EventReminders:
+    reminders = raw.get("reminders")
+    if reminders is None:
+        return EventReminders(use_default=True)
+    use_default = bool(reminders.get("useDefault"))
+    return EventReminders(
+        use_default=use_default,
+        overrides=None if use_default else reminders.get("overrides") or [],
+    )
+
+
 def to_event_read(raw: dict) -> EventRead:
     attendees = raw.get("attendees") or []
     updated = raw.get("updated")
@@ -820,10 +847,7 @@ def to_event_read(raw: dict) -> EventRead:
         is_all_day=bool((raw.get("start") or {}).get("date")),
         recurrence=raw.get("recurrence") or None,
         color_id=raw.get("colorId") or "5",
-        reminders=EventReminders(
-            use_default=raw["reminders"].get("useDefault"),
-            overrides=raw["reminders"].get("overrides"),
-        ) if raw.get("reminders") else None,
+        reminders=read_reminders(raw),
         status=raw.get("status"),
         html_link=raw.get("htmlLink"),
         recurring_event_id=raw.get("recurringEventId"),

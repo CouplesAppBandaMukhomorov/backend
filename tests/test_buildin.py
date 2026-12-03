@@ -104,6 +104,8 @@ async def test_two_members_schedule_agree_complete_and_archive(
     create_headers = {**owner, "Idempotency-Key": "date-1"}
     first = await client.post(create_url, headers=create_headers, json=schedule)
     assert first.status_code == 201, first.text
+    assert first.json()["event_type"] == "shared"
+    assert first.json()["created_by"] == first.json()["agreement"]["author_id"]
     event_id = first.json()["id"]
     assert (
         await client.post(create_url, headers=create_headers, json=schedule)
@@ -354,23 +356,29 @@ async def test_postgres_concurrent_agreement_and_replays(client, two, test_engin
 
 async def test_local_recurrence_occurrence_edits_ownership_and_dst(client, two):
     _, owner, partner, pair = two
+    partner_id = (await client.get(f"{API}/users/me", headers=partner)).json()["id"]
     series = await client.post(
         EVENTS,
         headers=owner,
         json={
             "summary": "Weekly run",
-            "ownership": "personal",
-            "owner_id": pair["members"][0]["id"],
+            "event_type": "personal",
+            "owner_id": partner_id,
             "start": {"date_time": "2027-03-21T09:00:00", "time_zone": "Europe/Berlin"},
             "end": {"date_time": "2027-03-21T10:00:00", "time_zone": "Europe/Berlin"},
             "recurrence": {"frequency": "weekly", "count": 3},
         },
     )
     assert series.status_code == 201, series.text
-    assert series.json()["color_id"] == "9"
+    series_id = series.json()["id"]
+    assert series.json()["event_type"] == series.json()["ownership"] == "personal"
+    assert series.json()["color_id"] == "4"
+    assert series.json()["created_by"] == pair["members"][0]["id"]
+    assert series.json()["recurrence"] == ["RRULE:FREQ=WEEKLY;INTERVAL=1;COUNT=3"]
     window = {"time_min": "2027-03-19T00:00:00Z", "time_max": "2027-04-10T00:00:00Z"}
     items = (await client.get(EVENTS, headers=partner, params=window)).json()
     runs = [item for item in items if item["recurring_event_id"] == series.json()["id"]]
+    assert {item["created_by"] for item in runs} == {series.json()["created_by"]}
     assert [item["start"]["date_time"] for item in runs] == [
         "2027-03-21T09:00:00+01:00",
         "2027-03-28T09:00:00+02:00",
@@ -407,6 +415,23 @@ async def test_local_recurrence_occurrence_edits_ownership_and_dst(client, two):
     ]
     assert {item["color_id"] for item in runs} == {"7"}
     assert {item["summary"] for item in runs} == {"New title"}
+
+    shortened = await client.patch(
+        f"{EVENTS}/{series_id}", headers=owner,
+        json={"recurrence": {"frequency": "weekly", "until": "2027-03-28"}},
+    )
+    assert shortened.status_code == 200, shortened.text
+    assert shortened.json()["recurrence"] == ["RRULE:FREQ=WEEKLY;INTERVAL=1;UNTIL=20270328T215959Z"]
+    items = (await client.get(EVENTS, headers=partner, params=window)).json()
+    assert [item["start"]["date_time"] for item in items if item["recurring_event_id"] == series_id] == [
+        "2027-03-21T09:00:00+01:00", "2027-03-28T09:00:00+02:00",
+    ]
+    stopped = await client.patch(f"{EVENTS}/{series_id}", headers=owner, json={"recurrence": None})
+    assert stopped.status_code == 200, stopped.text
+    assert stopped.json()["recurrence"] is None
+    items = (await client.get(EVENTS, headers=partner, params=window)).json()
+    assert not any(item["recurring_event_id"] == series_id for item in items)
+    assert any(item["id"] == series_id for item in items)
 
 
 async def test_important_dates_and_reminders_repeat_without_duplicates(

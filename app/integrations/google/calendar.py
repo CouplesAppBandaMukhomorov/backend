@@ -106,7 +106,11 @@ class GoogleCalendarClient:
         body = {
             **payload,
             "id": event_id,
-            "extendedProperties": {"private": {EXPORT_PROPERTY: export_id, SCOPE_PROPERTY: legacy_marker}},
+            "extendedProperties": {"private": {
+                **(payload.get("extendedProperties") or {}).get("private", {}),
+                EXPORT_PROPERTY: export_id,
+                SCOPE_PROPERTY: legacy_marker,
+            }},
         }
         try:
             await self._request("POST", events_url, json=body, conflict_is_duplicate=True)

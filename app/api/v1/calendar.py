@@ -187,7 +187,11 @@ async def list_events(
     description=(
         "Создаёт событие в календаре пары. Если привязан Google-календарь, событие сразу "
         "появится в Google Calendar. Свидания и серии синхронизируются фоновым процессом.\n\n"
-        "Передайте `kind: date` для согласования с партнёром и `card_id` для связи с идеей.\n\n"
+        "Задайте `event_type` как `personal` или `shared`. Автор `created_by` определяется по "
+        "авторизованному пользователю. Обычные общие события создаются сразу. Для согласования "
+        "передайте `kind: date`. Идею можно связать через `card_id`.\n\n"
+        "Для повторов передайте `recurrence`, например `{\"frequency\":\"weekly\",\"count\":4}`. "
+        "В ответе правило возвращается в формате RRULE.\n\n"
         "Правила времени:\n"
         "- в `start` и `end` нужно ровно одно из `date` или `date_time`;\n"
         "- `date` создаёт событие на весь день, при этом `end` в Google исключающий: "
@@ -212,6 +216,7 @@ async def create_event(
                     "summary": "Встреча с конкретным временем",
                     "value": {
                         "summary": "Ужин",
+                        "event_type": "shared",
                         "description": "Итальянский ресторан",
                         "location": "ул. Пушкина, 1",
                         "start": {
@@ -232,6 +237,16 @@ async def create_event(
                         "summary": "Годовщина",
                         "start": {"date": "2026-06-01"},
                         "end": {"date": "2026-06-02"},
+                    },
+                },
+                "series": {
+                    "summary": "Еженедельная серия",
+                    "value": {
+                        "summary": "Тренировка",
+                        "event_type": "personal",
+                        "start": {"date_time": "2026-10-14T19:00:00+05:00", "time_zone": "Asia/Yekaterinburg"},
+                        "end": {"date_time": "2026-10-14T20:00:00+05:00", "time_zone": "Asia/Yekaterinburg"},
+                        "recurrence": {"frequency": "weekly", "count": 4},
                     },
                 },
             }
@@ -279,7 +294,11 @@ async def read_event(
         "Частичное обновление: меняются только переданные поля.\n\n"
         "Очистить `description` или `location` нельзя, их можно только заменить. "
         "Пустое тело вернёт `400` с кодом `empty_update`.\n\n"
-        "ID вхождения меняет вхождение. Используйте ID серии или `scope=series` для всей серии."
+        "ID вхождения меняет вхождение. Используйте ID серии или `scope=series` для всей серии. "
+        "Измените `recurrence.until`, чтобы задать последний день повторов, или передайте "
+        "`recurrence: null`, чтобы оставить только исходное событие.\n\n"
+        "`reminders` заменяет настройки напоминаний. Передайте `{\"use_default\":true}` для "
+        "сброса к настройкам календаря или `{\"use_default\":false,\"overrides\":[]}` для отключения."
     ),
     responses={
         400: error_response(

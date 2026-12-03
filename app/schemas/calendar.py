@@ -3,7 +3,7 @@ from datetime import date as DateType
 from datetime import datetime as DateTimeType
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, computed_field, model_validator
 
 
 class CalendarLinkRequest(BaseModel):
@@ -92,7 +92,9 @@ class EventDateTime(BaseModel):
 
 
 class EventReminder(BaseModel):
-    method: Literal["email", "popup"] = Field(description="Способ доставки напоминания.")
+    method: Literal["email", "popup"] = Field(
+        description="Канал доставки в Google Calendar. В приложении используется только значение minutes.",
+    )
     minutes: int = Field(ge=0, le=40320, description="За сколько минут до начала напомнить о событии.")
 
 
@@ -102,6 +104,7 @@ class EventReminders(BaseModel):
             "examples": [
                 {"use_default": True, "overrides": None},
                 {"use_default": False, "overrides": [{"method": "popup", "minutes": 30}]},
+                {"use_default": False, "overrides": []},
             ]
         }
     )
@@ -109,8 +112,8 @@ class EventReminders(BaseModel):
     use_default: bool | None = Field(
         default=None,
         description=(
-            "Использовать напоминания по умолчанию из Google Calendar. "
-            "Передайте `false`, если задаёте свои в `overrides`."
+            "Использовать настройки календаря по умолчанию. В локальном календаре это сутки, "
+            "час и момент начала. Передайте false и пустой список overrides для отключения."
         ),
         examples=[True],
     )
@@ -118,8 +121,8 @@ class EventReminders(BaseModel):
         default=None,
         max_length=5,
         description=(
-            "Свои напоминания Google в исходном формате: `method` (`email` или `popup`) "
-            "и `minutes` (за сколько минут)."
+            "До пяти настроек с method (email или popup) и minutes (от 0 до 40320). "
+            "При PATCH список заменяется целиком."
         ),
         examples=[[{"method": "popup", "minutes": 30}]],
     )
@@ -156,8 +159,11 @@ class AgreementRead(BaseModel):
 
 
 class EventBase(BaseModel):
+    event_type: Literal["personal", "shared"] | None = Field(
+        default=None, description="Личное или общее событие. При создании по умолчанию общее.",
+    )
     ownership: Literal["couple", "personal"] | None = Field(
-        default=None, description="Принадлежность события. Персональное событие видно паре."
+        default=None, description="Совместимое поле принадлежности. couple соответствует shared."
     )
     owner_id: uuid.UUID | None = Field(default=None, description="Владелец персонального события.")
     recurrence: EventRecurrence | None = Field(
@@ -212,10 +218,19 @@ class EventBase(BaseModel):
         examples=["7"],
     )
 
+    @model_validator(mode="after")
+    def normalize_event_type(self) -> "EventBase":
+        if self.event_type is not None:
+            ownership = "couple" if self.event_type == "shared" else "personal"
+            if self.ownership is not None and self.ownership != ownership:
+                raise ValueError("event_type and ownership must match")
+            self.ownership = ownership
+        return self
+
 
 class EventCreate(EventBase):
     card_id: uuid.UUID | None = Field(default=None, description="Идея из Копилки для свидания.")
-    kind: Literal["event", "date"] = Field(default="event", description="Тип события.")
+    kind: Literal["event", "date"] = Field(default="event", description="Обычное событие или свидание с согласованием.")
     model_config = ConfigDict(
         json_schema_extra={
             "examples": [
@@ -291,9 +306,16 @@ class EventRead(BaseModel):
     kind: Literal["event", "date", "important_date"] = Field(default="event", description="Обычное событие, свидание или автоматически добавленная дата.")
     ownership: Literal["couple", "personal"] = Field(default="couple", description="Принадлежность события участнику или паре.")
     owner_id: uuid.UUID | None = Field(default=None, description="Идентификатор владельца персонального события.")
+    created_by: uuid.UUID | None = Field(
+        default=None, description="ID автора в приложении. null, если автор неизвестен или событие создано автоматически.",
+    )
+
     color_id: str = Field(default="5", description="Отображаемый цвет из палитры календаря, по умолчанию 5 для пары.")
     recurrence: list[str] | None = Field(default=None, description="Правило RRULE, для одиночных событий null.")
-    reminders: EventReminders | None = Field(default=None, description="Настройки напоминаний события.")
+    reminders: EventReminders = Field(
+        default_factory=lambda: EventReminders(use_default=True),
+        description="Текущие настройки напоминаний события.",
+    )
     card_id: uuid.UUID | None = Field(default=None, description="Идентификатор связанной карточки, если она доступна зрителю.")
     agreement: AgreementRead | None = Field(default=None, description="Согласование, заполнено для свиданий.")
 
@@ -303,6 +325,9 @@ class EventRead(BaseModel):
                 {
                     "id": "6k3vk8bq1abc",
                     "summary": "Ужин",
+                    "event_type": "shared",
+                    "created_by": "e9d4fbcc-a250-4b76-a2fc-4dd5fd442fde",
+                    "reminders": {"use_default": True, "overrides": None},
                     "description": "Итальянский ресторан",
                     "location": "ул. Пушкина, 1",
                     "start": {"date": None, "date_time": "2026-10-14T19:00:00+03:00", "time_zone": "Europe/Moscow"},
@@ -317,6 +342,9 @@ class EventRead(BaseModel):
                 {
                     "id": "base123_20260601T160000Z",
                     "summary": "Годовщина",
+                    "event_type": "shared",
+                    "created_by": None,
+                    "reminders": {"use_default": True, "overrides": None},
                     "description": None,
                     "location": None,
                     "start": {"date": "2026-06-01", "date_time": None, "time_zone": None},
@@ -331,6 +359,11 @@ class EventRead(BaseModel):
             ]
         }
     )
+
+    @computed_field(description="Личное или общее событие.")
+    @property
+    def event_type(self) -> Literal["personal", "shared"]:
+        return "personal" if self.ownership == "personal" else "shared"
 
     id: str = Field(
         description=(

@@ -1,6 +1,6 @@
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, time, timedelta
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dateutil.rrule import rrulestr
 from dateutil.tz import datetime_exists
@@ -17,6 +17,11 @@ def rule(value: EventRecurrence, start: dict, zone: ZoneInfo) -> list[str]:
     if value.count is not None:
         parts.append(f"COUNT={value.count}")
     if value.until is not None:
+        if start.get("timeZone"):
+            try:
+                zone = ZoneInfo(start["timeZone"])
+            except ZoneInfoNotFoundError:
+                pass
         if value.until < moment(start, zone).date():
             raise BadRequest(
                 "Recurrence ends before the first event", code="invalid_recurrence"

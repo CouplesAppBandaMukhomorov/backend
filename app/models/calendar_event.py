@@ -23,6 +23,9 @@ class CalendarEvent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     payload: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
 
     owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", name="fk_calendar_events_owner", ondelete="SET NULL"))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", name="fk_calendar_events_created_by", ondelete="SET NULL"),
+    )
     card_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("wishlist_cards.id", name="fk_calendar_events_card", ondelete="SET NULL")
     )
