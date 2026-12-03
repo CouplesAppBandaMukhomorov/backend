@@ -16,7 +16,7 @@ from app.models.invitation import Invitation, InvitationStatus
 from app.models.user import User
 from app.schemas.invitation import InvitationAcceptResponse, InvitationPreview, InvitationRead
 from app.schemas.user import UserShort
-from app.services import couple_service
+from app.services import couple_service, wishlist_service
 
 CODE_ALPHABET = string.ascii_uppercase + string.digits
 CODE_LENGTH = 8
@@ -167,6 +167,7 @@ async def accept_invitation(db: AsyncSession, user: User, code: str) -> Invitati
             role=CoupleRole.INVITEE.value,
         )
     )
+    wishlist_service.add_member_folders(db, invitation.couple_id, user.id)
     invitation.invited_user_id = user.id
     invitation.status = InvitationStatus.ACCEPTED.value
     invitation.responded_at = utcnow()

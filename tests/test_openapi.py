@@ -79,6 +79,7 @@ def test_root_tags_match_operations(spec):
         "calendar",
         "notes",
         "service",
+        "wishlists",
     }
 
     used = {tag for _, _, operation in operations(spec) for tag in operation.get("tags", [])}
@@ -307,3 +308,28 @@ async def test_docs_are_available(client):
     response = await client.get("/docs")
     assert response.status_code == 200
     assert "swagger-ui" in response.text
+
+
+@pytest.mark.parametrize(
+    ("schema", "non_nullable", "nullable"),
+    [
+        ("FolderUpdate", ("title", "is_private", "is_wishlist", "allows_activities"), ("photo_url",)),
+        (
+            "CardUpdate",
+            ("folder_id", "title", "is_activity", "status"),
+            ("description", "photo_url", "link_url", "price_min", "price_max", "priority"),
+        ),
+    ],
+)
+def test_wishlist_patch_schema_allows_omission_and_documents_nullable_fields(
+    spec, schema, non_nullable, nullable
+):
+    validator = Draft202012Validator(
+        {"$ref": f"#/components/schemas/{schema}", "components": spec["components"]}
+    )
+    assert validator.is_valid({})
+    for field in non_nullable:
+        assert not validator.is_valid({field: None})
+        assert "default" not in spec["components"]["schemas"][schema]["properties"][field]
+    for field in nullable:
+        assert validator.is_valid({field: None})

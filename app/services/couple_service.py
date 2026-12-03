@@ -19,7 +19,7 @@ from app.schemas.questionnaire import (
     CoupleQuestionnaire,
     SelfQuestionnaire,
 )
-from app.services import note_service, questionnaire_service
+from app.services import note_service, questionnaire_service, wishlist_service
 
 
 def days_together(together_since: date | None) -> int | None:
@@ -111,14 +111,18 @@ async def get_couple_members(db: AsyncSession, user_id: uuid.UUID) -> list[Coupl
     return list(members)
 
 
-async def lock_membership(db: AsyncSession, user_id: uuid.UUID) -> CoupleMember | None:
+async def lock_membership(
+    db: AsyncSession, user_id: uuid.UUID, *, read_only: bool = False
+) -> CoupleMember | None:
     membership = await get_membership(db, user_id)
     if membership is None:
         return None
 
     couple_id = membership.couple_id
-    # Invitation acceptance locks the same couple row before adding a partner.
-    locked_id = await db.scalar(select(Couple.id).where(Couple.id == couple_id).with_for_update())
+    # Readers can share the lock. Leaving and accepting an invitation use the same row.
+    locked_id = await db.scalar(
+        select(Couple.id).where(Couple.id == couple_id).with_for_update(read=read_only)
+    )
     if locked_id is None:
         return None
 
@@ -156,6 +160,8 @@ async def create_couple(db: AsyncSession, user: User, payload: CoupleCreate) -> 
             role=CoupleRole.CREATOR.value,
         )
     )
+    wishlist_service.add_shared_folders(db, couple.id)
+    wishlist_service.add_member_folders(db, couple.id, user.id)
     try:
         await db.commit()
     except IntegrityError as exc:
@@ -194,6 +200,7 @@ async def leave_couple(db: AsyncSession, user: User) -> None:
         raise NotFound("You are not in a couple", code="not_in_couple")
 
     couple_id = membership.couple_id
+    await wishlist_service.remove_member_folders(db, couple_id, user.id)
     await db.delete(membership)
     await db.flush()
     await db.execute(
