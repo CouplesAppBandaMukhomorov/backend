@@ -23,16 +23,20 @@ router = APIRouter(prefix="/couple/calendar", tags=["calendar"])
 COUPLE_NOT_FOUND = error_response(
     "Пользователь не состоит в паре, поэтому календаря у него нет. Код: `couple_not_found`."
 )
-CALENDAR_NOT_LINKED = error_response(
-    "К паре не привязан Google-календарь. Сначала `PUT /couple/calendar`. Код: `calendar_not_linked`."
+GOOGLE_RECONNECT_REQUIRED = error_response(
+    "Google-аккаунт не подключён или требует повторного подключения. "
+    "Коды: `google_not_connected`, `google_reconnect_required`."
 )
-GOOGLE_UNAVAILABLE = error_response(
-    "Проблема с Google-аккаунтом или самим Google. Коды: `google_not_connected`, "
-    "`google_reconnect_required`, `google_access_denied`, `google_api_error`."
+GOOGLE_ACCESS_DENIED = error_response("Google отказал в доступе. Код: `google_access_denied`.")
+GOOGLE_UNAVAILABLE = error_response("Ошибка Google Calendar API. Код: `google_api_error`.")
+EVENT_NOT_FOUND = error_response("Событие не найдено или недоступно. Код: `calendar_not_found`.")
+INVALID_EVENT_TIME = error_response(
+    "Для начала и конца укажите один формат времени. Конец должен быть позже начала. "
+    "Код: `invalid_event_time`."
 )
 EVENT_ID_PATH = Path(
     description=(
-        "Идентификатор события в Google из ответов `GET /couple/calendar/events` или "
+        "Идентификатор события из ответов `GET /couple/calendar/events` или "
         "`POST /couple/calendar/events`. Для события из серии это идентификатор конкретного "
         "вхождения вида `abc123_20261013T160000Z`."
     ),
@@ -78,20 +82,25 @@ async def read_link(couple: Couple = Depends(get_current_couple)) -> CalendarLin
         "партнёров, но календарь должен быть доступен **на запись его** Google-аккаунту: "
         "это важно, потому что дальше бэкенд работает токеном владельца календаря, "
         "а не того, кто нажимает кнопку в интерфейсе.\n\n"
-        "После привязки события читаются и пишутся сразу в этот календарь, копирования нет. "
-        "Повторный вызов просто заменяет привязку."
+        "При привязке все локальные события переносятся в выбранный календарь. После успешного "
+        "переноса события читаются и пишутся в Google. При сбое приложение сохраняет локальные "
+        "события, а запрос к тому же календарю можно повторить без дублей. При выборе другого "
+        "календаря приложение сначала очистит копии незавершённого переноса в прежнем календаре."
     ),
     responses={
         400: error_response(
-            "Календарь недоступен аккаунту или доступен только для чтения. "
-            "Коды: `calendar_not_available`, `calendar_not_writable`."
+            "Календарь недоступен для записи или сохранённое событие требует исправления. "
+            "Коды: `calendar_not_available`, `calendar_not_writable`, `calendar_event_invalid`. "
+            "Для `calendar_event_invalid` в `detail` указан ID события."
         ),
-        404: COUPLE_NOT_FOUND,
+        403: GOOGLE_ACCESS_DENIED,
+        404: error_response("Пара, календарь или событие не найдены. Коды: `couple_not_found`, `calendar_not_found`."),
         409: error_response(
-            "Google-аккаунт не подключён или требует повторного подключения. "
-            "Коды: `google_not_connected`, `google_reconnect_required`."
+            "Google-аккаунт требует подключения, перенос изменился или не удалось очистить его копии. "
+            "Коды: `google_not_connected`, `google_reconnect_required`, `calendar_export_changed`, "
+            "`calendar_export_cleanup_failed`."
         ),
-        502: error_response("Google Calendar API вернул ошибку. Код: `google_api_error`."),
+        502: GOOGLE_UNAVAILABLE,
     },
 )
 async def link_calendar(
@@ -118,9 +127,8 @@ async def link_calendar(
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Отвязать календарь",
     description=(
-        "Снимает привязку календаря с пары. Сам календарь и события в нём не трогает, "
-        "Google-аккаунт остаётся подключённым: можно привязать другой календарь.\n\n"
-        "Пока календарь не привязан заново, события недоступны и вернут `calendar_not_linked`."
+        "Переключает пару на локальный календарь. Перенесённые и созданные в Google события "
+        "остаются там. Google-аккаунт остаётся подключённым."
     ),
     responses={404: COUPLE_NOT_FOUND},
 )
@@ -137,7 +145,7 @@ async def unlink_calendar(
     response_model=list[EventRead],
     summary="Список событий пары",
     description=(
-        "Читает события прямо из Google Calendar в момент запроса, у нас они не хранятся.\n\n"
+        "Читает события из базы приложения или из привязанного Google-календаря.\n\n"
         "- Без параметров: от текущего момента на 30 дней вперёд.\n"
         "- Повторяющиеся события возвращаются развёрнутыми, по объекту на вхождение, "
         "отсортированными по началу.\n"
@@ -148,8 +156,9 @@ async def unlink_calendar(
     ),
     responses={
         400: error_response("`time_max` не больше `time_min`. Код: `invalid_time_range`."),
+        403: GOOGLE_ACCESS_DENIED,
         404: COUPLE_NOT_FOUND,
-        409: CALENDAR_NOT_LINKED,
+        409: GOOGLE_RECONNECT_REQUIRED,
         502: GOOGLE_UNAVAILABLE,
     },
 )
@@ -168,8 +177,8 @@ async def list_events(
     status_code=status.HTTP_201_CREATED,
     summary="Создать событие",
     description=(
-        "Создаёт событие в привязанном Google-календаре. Оно сразу появится в приложении "
-        "Google Calendar: это тот же самый календарь, отдельной синхронизации нет.\n\n"
+        "Создаёт событие в календаре пары. Если привязан Google-календарь, событие сразу "
+        "появится в Google Calendar.\n\n"
         "Правила времени:\n"
         "- в `start` и `end` нужно ровно одно из `date` или `date_time`;\n"
         "- `date` создаёт событие на весь день, при этом `end` в Google исключающий: "
@@ -178,8 +187,10 @@ async def list_events(
         "в таймзоне пары."
     ),
     responses={
+        400: INVALID_EVENT_TIME,
+        403: GOOGLE_ACCESS_DENIED,
         404: COUPLE_NOT_FOUND,
-        409: CALENDAR_NOT_LINKED,
+        409: GOOGLE_RECONNECT_REQUIRED,
         502: GOOGLE_UNAVAILABLE,
     },
 )
@@ -228,12 +239,13 @@ async def create_event(
     response_model=EventRead,
     summary="Получить одно событие",
     description=(
-        "Отдаёт событие по идентификатору Google. Пригодится, чтобы обновить карточку после "
+        "Отдаёт событие по идентификатору. Пригодится, чтобы обновить карточку после "
         "правки или проверить, что событие ещё существует."
     ),
     responses={
-        404: error_response("Событие не найдено в Google: удалено или недоступно. Код: `calendar_not_found`."),
-        409: CALENDAR_NOT_LINKED,
+        403: GOOGLE_ACCESS_DENIED,
+        404: EVENT_NOT_FOUND,
+        409: GOOGLE_RECONNECT_REQUIRED,
         502: GOOGLE_UNAVAILABLE,
     },
 )
@@ -257,10 +269,12 @@ async def read_event(
     ),
     responses={
         400: error_response(
-            "В теле не передано ни одного поля для изменения. Код: `empty_update`."
+            "В теле нет полей для изменения или неверно задано начало и окончание. "
+            "Коды: `empty_update`, `invalid_event_time`."
         ),
-        404: error_response("Событие не найдено в Google. Код: `calendar_not_found`."),
-        409: CALENDAR_NOT_LINKED,
+        403: GOOGLE_ACCESS_DENIED,
+        404: EVENT_NOT_FOUND,
+        409: GOOGLE_RECONNECT_REQUIRED,
         502: GOOGLE_UNAVAILABLE,
     },
 )
@@ -290,12 +304,13 @@ async def update_event(
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Удалить событие",
     description=(
-        "Удаляет событие из Google-календаря пары. Тело ответа пустое.\n\n"
+        "Удаляет событие из календаря пары. Тело ответа пустое.\n\n"
         "Для события из серии удаляется только это вхождение."
     ),
     responses={
-        404: error_response("Событие не найдено в Google. Код: `calendar_not_found`."),
-        409: CALENDAR_NOT_LINKED,
+        403: GOOGLE_ACCESS_DENIED,
+        404: EVENT_NOT_FOUND,
+        409: GOOGLE_RECONNECT_REQUIRED,
         502: GOOGLE_UNAVAILABLE,
     },
 )

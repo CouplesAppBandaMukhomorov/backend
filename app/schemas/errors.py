@@ -7,7 +7,7 @@ class ErrorResponse(BaseModel):
             "examples": [
                 {"detail": "You are already in a couple", "code": "already_in_couple"},
                 {"detail": "Invalid or expired token", "code": "invalid_token"},
-                {"detail": "No Google calendar is linked to this couple", "code": "calendar_not_linked"},
+                {"detail": "Event not found", "code": "calendar_not_found"},
             ]
         }
     )

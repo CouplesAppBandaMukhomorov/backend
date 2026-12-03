@@ -1,8 +1,9 @@
 import uuid
 from datetime import date as DateType
 from datetime import datetime as DateTimeType
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
 
 class CalendarLinkRequest(BaseModel):
@@ -90,6 +91,11 @@ class EventDateTime(BaseModel):
     )
 
 
+class EventReminder(BaseModel):
+    method: Literal["email", "popup"] = Field(description="Способ доставки напоминания.")
+    minutes: int = Field(ge=0, le=40320, description="За сколько минут до начала напомнить о событии.")
+
+
 class EventReminders(BaseModel):
     model_config = ConfigDict(
         json_schema_extra={
@@ -108,14 +114,21 @@ class EventReminders(BaseModel):
         ),
         examples=[True],
     )
-    overrides: list[dict] | None = Field(
+    overrides: list[EventReminder] | None = Field(
         default=None,
+        max_length=5,
         description=(
             "Свои напоминания Google в исходном формате: `method` (`email` или `popup`) "
             "и `minutes` (за сколько минут)."
         ),
         examples=[[{"method": "popup", "minutes": 30}]],
     )
+
+    @model_validator(mode="after")
+    def validate_default(self) -> "EventReminders":
+        if self.use_default and self.overrides:
+            raise ValueError("Default and custom reminders cannot be used together")
+        return self
 
 
 class EventBase(BaseModel):
@@ -148,18 +161,18 @@ class EventBase(BaseModel):
     )
     reminders: EventReminders | None = Field(
         default=None,
-        description="Напоминания Google. Если не передать, сработают настройки Google по умолчанию.",
+        description="Настройки напоминаний для Google Calendar. В локальном календаре сохраняются для переноса.",
     )
-    attendees: list[str] | None = Field(
+    attendees: list[EmailStr] | None = Field(
         default=None,
         description=(
-            "Email участников. Google разошлёт им приглашения и покажет событие в их календарях. "
-            "Достаточно email партнёра."
+            "Email участников. В локальном календаре сохраняются для переноса в Google Calendar."
         ),
         examples=[["partner@example.com"]],
     )
     color_id: str | None = Field(
         default=None,
+        pattern=r"^(?:[1-9]|1[01])$",
         description=(
             "Цвет события в палитре Google Calendar, идентификатор от `1` до `11`. "
             "Соответствие цветов смотрите в документации Google."
@@ -276,7 +289,7 @@ class EventRead(BaseModel):
 
     id: str = Field(
         description=(
-            "Идентификатор события в Google. Для события из серии это идентификатор конкретного "
+            "Идентификатор события в календаре пары. Для события из серии это идентификатор конкретного "
             "вхождения. Передавайте как есть в `GET`, `PATCH` и `DELETE`."
         ),
         examples=["6k3vk8bq1abc"],
@@ -296,14 +309,14 @@ class EventRead(BaseModel):
     status: str | None = Field(
         default=None,
         description=(
-            "Статус события в Google. В списках всегда `confirmed`: отменённые события "
-            "отфильтрованы."
+            "Статус события. Для локальных событий `confirmed`. Отменённые события Google "
+            "отфильтрованы в списках."
         ),
         examples=["confirmed"],
     )
     html_link: str | None = Field(
         default=None,
-        description="Ссылка на событие в веб-интерфейсе Google Calendar. Можно открыть наружу.",
+        description="Ссылка на событие в Google Calendar. Для локальных событий `null`.",
     )
     recurring_event_id: str | None = Field(
         default=None,
@@ -320,7 +333,7 @@ class EventRead(BaseModel):
     updated: DateTimeType | None = Field(
         default=None,
         description=(
-            "Когда событие последний раз менялось в Google. Удобно для инвалидации кэша "
+            "Когда событие последний раз менялось. Удобно для инвалидации кэша "
             "на фронте, если он у вас будет."
         ),
     )

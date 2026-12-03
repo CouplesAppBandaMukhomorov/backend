@@ -1,3 +1,5 @@
+from app.models.calendar_event import CalendarEvent
+from app.models.calendar_export import CalendarExport
 from app.models.couple import Couple, CoupleMember, CoupleRole
 from app.models.google_credential import GoogleCredential
 from app.models.invitation import Invitation, InvitationStatus
@@ -5,6 +7,8 @@ from app.models.note import Note
 from app.models.user import User
 
 __all__ = [
+    "CalendarEvent",
+    "CalendarExport",
     "Couple",
     "CoupleMember",
     "CoupleRole",

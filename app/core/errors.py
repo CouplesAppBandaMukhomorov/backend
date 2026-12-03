@@ -55,8 +55,3 @@ class GoogleApiError(ApiError):
 class GoogleNotConnected(GoogleApiError):
     status_code = 409
     code = "google_not_connected"
-
-
-class CalendarNotLinked(GoogleApiError):
-    status_code = 409
-    code = "calendar_not_linked"

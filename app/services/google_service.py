@@ -1,15 +1,17 @@
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+import httpx
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import crypto
-from app.core.errors import GoogleNotConnected, Unauthorized
+from app.core.errors import ApiError, GoogleNotConnected, Unauthorized
 from app.core.security import OAUTH_STATE_TYPE, create_oauth_state, decode_token
 from app.integrations.google import oauth as google_oauth
 from app.integrations.google.calendar import GoogleCalendarClient
-from app.models.couple import Couple
+from app.models.calendar_export import CalendarExport
+from app.models.couple import Couple, CoupleMember
 from app.models.google_credential import GoogleCredential
 from app.models.user import User
 
@@ -33,7 +35,9 @@ async def get_credential(db: AsyncSession, user_id: uuid.UUID) -> GoogleCredenti
     return result.scalar_one_or_none()
 
 
-async def save_credentials(db: AsyncSession, user_id: uuid.UUID, token_data: dict) -> GoogleCredential:
+async def save_credentials(
+    db: AsyncSession, user_id: uuid.UUID, token_data: dict, *, commit: bool = True,
+) -> GoogleCredential:
     expires_in = int(token_data.get("expires_in", 3600))
     expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
     encrypted_access = crypto.encrypt(token_data["access_token"])
@@ -57,8 +61,9 @@ async def save_credentials(db: AsyncSession, user_id: uuid.UUID, token_data: dic
             credential.refresh_token = encrypted_refresh
         credential.expires_at = expires_at
         credential.scope = token_data.get("scope", credential.scope)
-    await db.commit()
-    await db.refresh(credential)
+    if commit:
+        await db.commit()
+        await db.refresh(credential)
     return credential
 
 
@@ -69,7 +74,7 @@ async def handle_callback(db: AsyncSession, code: str, state: str) -> uuid.UUID:
     return user_id
 
 
-async def get_access_token(db: AsyncSession, user_id: uuid.UUID) -> str:
+async def get_access_token(db: AsyncSession, user_id: uuid.UUID, *, commit: bool = True) -> str:
     credential = await get_credential(db, user_id)
     if credential is None:
         raise GoogleNotConnected("Google account is not connected", code="google_not_connected")
@@ -88,7 +93,7 @@ async def get_access_token(db: AsyncSession, user_id: uuid.UUID) -> str:
         )
 
     token_data = await google_oauth.refresh_access_token(crypto.decrypt(credential.refresh_token))
-    await save_credentials(db, user_id, token_data)
+    await save_credentials(db, user_id, token_data, commit=commit)
     return token_data["access_token"]
 
 
@@ -106,15 +111,38 @@ async def list_calendars(db: AsyncSession, user: User) -> list[dict]:
 
 
 async def disconnect(db: AsyncSession, user: User) -> None:
+    # Linking and disconnecting must agree on which credentials and links still exist.
+    await db.scalar(select(User.id).where(User.id == user.id).with_for_update())
     credential = await get_credential(db, user.id)
 
     couples = (
-        await db.execute(select(Couple).where(Couple.calendar_owner_id == user.id))
+        await db.execute(
+            select(Couple)
+            .outerjoin(CalendarExport, CalendarExport.couple_id == Couple.id)
+            .where(or_(Couple.calendar_owner_id == user.id, CalendarExport.owner_id == user.id))
+            .order_by(Couple.id)
+            .with_for_update(of=Couple)
+            .execution_options(populate_existing=True)
+        )
     ).scalars().all()
     for couple in couples:
-        couple.calendar_id = None
-        couple.calendar_summary = None
-        couple.calendar_owner_id = None
+        if couple.calendar_owner_id == user.id:
+            couple.calendar_id = None
+            couple.calendar_summary = None
+            couple.calendar_owner_id = None
+
+        pending = await db.get(CalendarExport, couple.id, populate_existing=True)
+        if pending is None or pending.owner_id != user.id or credential is None:
+            continue
+        if await db.get(CoupleMember, (couple.id, user.id)) is None:
+            continue
+        try:
+            token = await get_access_token(db, user.id, commit=False)
+            async with GoogleCalendarClient(token) as client:
+                await client.remove_exported_events(pending.calendar_id, pending.id.hex)
+        except (ApiError, httpx.RequestError):
+            continue
+        await db.delete(pending)
 
     if credential is not None:
         for token in (credential.refresh_token, credential.access_token):
