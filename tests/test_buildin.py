@@ -949,6 +949,71 @@ async def test_move_occurrence_from_distant_series_gets_reminder(
     )
 
 
+@pytest.mark.parametrize("initial_status", ["pending", "proposed", "confirmed"])
+async def test_partner_patch_updates_and_confirms_date(client, two, initial_status):
+    _, owner, partner, _ = two
+    shared = await folder(client, owner)
+    original = await card(client, owner, shared)
+    replacement = await card(client, owner, shared, "Evening walk")
+    planned = await date(client, owner, original)
+    path = f"{EVENTS}/{planned['id']}"
+    version = planned["agreement"]["version"]
+    if initial_status != "pending":
+        reply = {"action": "confirm", "version": version}
+        if initial_status == "proposed":
+            reply = {
+                "action": "propose",
+                "version": version,
+                "card_id": original,
+                **times(utcnow() + timedelta(days=3)),
+            }
+        response = await client.post(path + "/agreement", headers=partner, json=reply)
+        assert response.status_code == 200, response.text
+        assert response.json()["agreement"]["status"] == initial_status
+        version = response.json()["agreement"]["version"]
+
+    start = utcnow().replace(microsecond=0) + timedelta(days=4)
+    changes = {"version": version, "card_id": replacement, **times(start)}
+    response = await client.patch(path, headers=partner, json=changes)
+    assert response.status_code == 200, response.text
+    updated = response.json()
+    assert updated["card_id"] == replacement
+    assert datetime.fromisoformat(updated["start"]["date_time"]) == start
+    assert datetime.fromisoformat(updated["end"]["date_time"]) == start + timedelta(hours=2)
+    assert updated["agreement"]["status"] == "confirmed"
+    assert updated["agreement"]["version"] == version + 1
+    for field in ("proposed_start", "proposed_end", "proposed_card_id"):
+        assert updated["agreement"][field] is None
+
+    stale = await client.patch(path, headers=partner, json=changes)
+    assert stale.status_code == 409, stale.text
+    assert stale.json()["code"] == "date_version_conflict"
+    owner_view = await client.get(path, headers=owner)
+    assert owner_view.status_code == 200, owner_view.text
+    assert owner_view.json() == updated
+    alerts = await client.get(f"{API}/notifications", headers=owner)
+    assert alerts.json()["items"][0]["kind"] == "date_confirm"
+
+
+async def test_partner_patch_cannot_confirm_finished_time_or_declined_date(client, two):
+    _, owner, partner, _ = two
+    planned = await date(client, owner, await card(client, owner, await folder(client, owner)))
+    path = f"{EVENTS}/{planned['id']}"
+    response = await client.patch(
+        path, headers=partner, json={"version": 1, **times(utcnow() - timedelta(days=1))}
+    )
+    assert response.status_code == 400, response.text
+    assert response.json()["code"] == "invalid_date_event"
+    declined = await client.post(
+        path + "/agreement", headers=partner, json={"action": "decline", "version": 1}
+    )
+    assert declined.status_code == 200, declined.text
+    assert declined.json()["start"] == planned["start"]
+    response = await client.patch(path, headers=partner, json={"version": 2, **times()})
+    assert response.status_code == 409, response.text
+    assert response.json()["code"] == "date_transition_conflict"
+
+
 async def test_partner_cannot_propose_or_accept_already_finished_date(
     client, two, monkeypatch
 ):

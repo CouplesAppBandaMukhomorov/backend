@@ -419,12 +419,12 @@ async def edit(
     agreement: DateAgreement,
     payload: EventUpdate,
 ) -> EventRead:
-    if user_id != agreement.author_id:
-        raise Forbidden("Only the author can edit a date", code="date_forbidden")
+    partner_edit = user_id == agreement.partner_id
     await check_google_schedule(db, couple, event, agreement)
     ensure_version(agreement, payload.version)
     if (
         agreement.status == "closed"
+        or (partner_edit and agreement.status == "declined")
         or activity_service.as_utc(event.ends_at) <= utcnow()
     ):
         raise Conflict("This date cannot be edited", code="date_transition_conflict")
@@ -448,7 +448,14 @@ async def edit(
     calendar_service._set_local_payload(
         event, {**event.payload, **body}, couple.timezone
     )
-    if (
+    if partner_edit:
+        if activity_service.as_utc(event.ends_at) <= utcnow():
+            raise BadRequest(
+                "Confirm a date that has not ended", code="invalid_date_event"
+            )
+        agreement.status = "confirmed"
+        agreement.proposal = None
+    elif (
         {"start", "end"} & body.keys()
         or "card_id" in payload.model_fields_set
         or agreement.status == "declined"
@@ -460,8 +467,8 @@ async def edit(
         db,
         couple.id,
         user_id,
-        agreement.partner_id,
-        "date_updated",
+        agreement.author_id if partner_edit else agreement.partner_id,
+        "date_confirm" if partner_edit else "date_updated",
         "event",
         event.id.hex,
         f"date:{event.id}:{agreement.version}",

@@ -294,6 +294,9 @@ async def read_event(
         "Частичное обновление: меняются только переданные поля.\n\n"
         "Очистить `description` или `location` нельзя, их можно только заменить. "
         "Пустое тело вернёт `400` с кодом `empty_update`.\n\n"
+        "Для свидания (`kind: date`) передайте текущую `agreement.version` в поле `version`. "
+        "Правка второго партнёра сразу подтверждает свидание в статусе `pending`, "
+        "`proposed` или `confirmed`, очищает текущее предложение и увеличивает версию.\n\n"
         "ID вхождения меняет вхождение. Используйте ID серии или `scope=series` для всей серии. "
         "Измените `recurrence.until`, чтобы задать последний день повторов, или передайте "
         "`recurrence: null`, чтобы оставить только исходное событие.\n\n"
@@ -303,11 +306,14 @@ async def read_event(
     responses={
         400: error_response(
             "В теле нет полей для изменения или неверно задано начало и окончание. "
-            "Коды: `empty_update`, `invalid_event_time`."
+            "Коды: `empty_update`, `invalid_event_time`, `invalid_date_event`."
         ),
-        403: error_response("Нет права на запись в Google, автоматическую дату или изменение свидания."),
+        403: error_response("Нет права на запись в Google или изменение автоматической даты."),
         404: EVENT_NOT_FOUND,
-        409: error_response("Google требует подключения либо версия или состояние свидания изменились."),
+        409: error_response(
+            "Google требует подключения либо правка свидания недоступна. "
+            "Коды для свидания: `date_version_conflict`, `date_transition_conflict`."
+        ),
         502: GOOGLE_UNAVAILABLE,
     },
 )
