@@ -1,15 +1,17 @@
-# nginx для API
+# nginx для фронтенда и API
 
-Этот конфиг обслуживает только `api.coupled.ru` на ВМ бэкенда. Сайт `coupled.ru`
-и редирект `www.coupled.ru` остаются на ВМ фронтенда. API проксируется на
-`127.0.0.1:8000`; `/docs`, `/redoc` и `/openapi.json` защищены паролем.
+Один nginx на ВМ обслуживает `coupled.ru`, `www.coupled.ru` и `api.coupled.ru`.
+Фронтенд читается из `/var/www/coupled/current`, `www` перенаправляется на
+`coupled.ru`, а API проксируется на `127.0.0.1:8000`. `/docs`, `/redoc` и
+`/openapi.json` защищены паролем.
 
 ## Установка
 
-Команды выполняются на ВМ бэкенда из клона репозитория (`DEPLOY_PATH`).
+Команды выполняются на общей ВМ из клона репозитория бэкенда (`DEPLOY_PATH`).
 
-1. Убедитесь, что A-запись `api.coupled.ru` указывает на эту ВМ, а порты 80 и
-   443 открыты. Для выпуска сертификата через HTTP-01 это обязательно.
+1. Убедитесь, что записи `coupled.ru`, `www.coupled.ru` и `api.coupled.ru`
+   указывают на эту ВМ, а порты 80 и 443 открыты. Для выпуска сертификата через
+   HTTP-01 это обязательно.
 
 2. Установите nginx и certbot, подготовьте webroot:
 
@@ -30,11 +32,12 @@
    sudo nginx -t && sudo systemctl reload nginx
    ```
 
-4. Выпустите сертификат только для API:
+4. Выпустите один сертификат для всех трёх доменов:
 
    ```bash
    sudo certbot certonly --webroot -w /var/www/certbot \
-     -d api.coupled.ru --email <email> --agree-tos --no-eff-email
+     -d coupled.ru -d www.coupled.ru -d api.coupled.ru \
+     --email <email> --agree-tos --no-eff-email
    ```
 
 5. Создайте пароль документации и включите HTTPS-конфиг:
@@ -57,6 +60,11 @@
 Если nginx отвечает 500 и в логе ошибка `crypt`, пересоздайте файл пароля без
 опции `-B`.
 
+Первый деплой фронтенда создаст ссылку `/var/www/coupled/current`. Пока её нет,
+`coupled.ru` отвечает 404. Каталог и права для деплоя описаны в README
+репозитория фронтенда. Фронтенд и API используют разные GitHub-репозитории, но
+один IP-адрес ВМ.
+
 ## Обновление
 
 ```bash
@@ -71,8 +79,11 @@ sudo nginx -t && sudo systemctl reload nginx
 curl -I http://api.coupled.ru/health
 curl https://api.coupled.ru/health
 curl -I https://api.coupled.ru/docs
+curl -I https://coupled.ru/
+curl -I https://www.coupled.ru/
 curl -m 5 http://<IP>:8000/health
 ```
 
-Ожидаются редирект на HTTPS, ответ `{"status":"ok"}`, код 401 без пароля на
-документацию и таймаут при прямом обращении к порту 8000.
+Ожидаются редирект на HTTPS, ответ API `{"status":"ok"}`, код 401 без пароля
+на документацию, ответ сайта на `coupled.ru`, редирект `www` на основной домен
+и таймаут при прямом обращении к порту 8000.
