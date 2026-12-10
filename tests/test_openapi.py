@@ -319,8 +319,11 @@ async def test_docs_are_available(client):
         ("FolderUpdate", ("title", "is_private", "is_wishlist", "allows_activities"), ("photo_url",)),
         (
             "CardUpdate",
-            ("folder_id", "title", "is_activity", "status"),
-            ("description", "photo_url", "link_url", "price_min", "price_max", "priority"),
+            ("folder_id", "title", "currency", "status"),
+            (
+                "description", "photo_url", "link_url", "price_min", "price_max",
+                "priority", "is_activity",
+            ),
         ),
     ],
 )

@@ -11,6 +11,7 @@ from app.models.buildin import DateAgreement
 from app.models.calendar_event import CalendarEvent
 from app.models.couple import CoupleMember
 from app.models.wishlist import (
+    CardCurrency,
     CardPriority,
     CardReaction,
     CardStatus,
@@ -340,7 +341,7 @@ def require_can_add(access: WishlistAccess, folder: WishlistFolder) -> None:
 
 def validate_card_fields(
     folder: WishlistFolder,
-    is_activity: bool,
+    is_activity: bool | None,
     price_min: Decimal | None,
     price_max: Decimal | None,
 ) -> None:
@@ -353,19 +354,26 @@ def validate_card_fields(
 
 
 async def create_card(
-    access: WishlistAccess, payload: CardCreate, key: str | None = None,
+    access: WishlistAccess, payload: CardCreate, key: str | None = None
 ) -> CardRead:
+    activity_provided = "is_activity" in payload.model_fields_set
+    replay_payload = payload.model_dump(mode="json")
+    legacy_payload = None
+    if payload.currency == CardCurrency.RUB:
+        legacy_payload = replay_payload.copy()
+        legacy_payload.pop("currency")
+    if not activity_provided:
+        replay_payload.pop("is_activity")
     replay, previous = await activity_service.replay(
-        access.db, access.user_id, f"card-create:{access.couple_id}", key, payload.model_dump(mode="json"),
+        access.db, access.user_id, f"card-create:{access.couple_id}", key, replay_payload,
+        legacy_payload=legacy_payload,
     )
     if previous is not None:
         return await read_card(access, uuid.UUID(previous.object_id))
     folder = await load_folder(access, payload.folder_id)
     require_can_add(access, folder)
     fields = payload.model_dump(exclude={"is_activity"})
-    activity = (
-        folder.allows_activities if payload.is_activity is None else payload.is_activity
-    )
+    activity = payload.is_activity if activity_provided else folder.allows_activities
     validate_card_fields(folder, activity, payload.price_min, payload.price_max)
     card = WishlistCard(author_id=access.user_id, is_activity=activity, **fields)
     access.db.add(card)
@@ -439,7 +447,7 @@ async def update_card(
     folder = await load_folder(access, destination_id)
     if destination_id != card.folder_id:
         require_can_add(access, folder)
-        if not folder.allows_activities:
+        if not folder.allows_activities and card.is_activity is True:
             changes.setdefault("is_activity", False)
     validate_card_fields(
         folder,

@@ -16,7 +16,7 @@ from pydantic import (
 
 from pydantic.json_schema import SkipJsonSchema
 
-from app.models.wishlist import CardPriority, CardReaction, CardStatus
+from app.models.wishlist import CardCurrency, CardPriority, CardReaction, CardStatus
 from app.schemas.user import UserShort
 
 HTTP_URL = TypeAdapter(HttpUrl)
@@ -148,8 +148,12 @@ class CardCreate(CardFields, WishlistInput):
     folder_id: uuid.UUID = Field(
         description="Идентификатор папки, в которой создаётся карточка."
     )
+    currency: CardCurrency = Field(
+        default=CardCurrency.RUB, description="Валюта цены карточки."
+    )
     is_activity: bool | None = Field(
-        default=None, description="Признак активности. По умолчанию берётся из папки."
+        default=None,
+        description="null — «Без типа». При пропуске поля значение берётся из папки.",
     )
 
 
@@ -175,11 +179,14 @@ class CardUpdate(WishlistInput):
     price_max: Price | None = Field(
         default=None, description="Верхняя граница диапазона цен."
     )
+    currency: Omittable[CardCurrency] = Field(
+        default_factory=omitted, description="Новая валюта цены карточки."
+    )
     priority: CardPriority | None = Field(
         default=None, description="Приоритет или null для его удаления."
     )
-    is_activity: Omittable[bool] = Field(
-        default_factory=omitted, description="Новый признак активности."
+    is_activity: bool | None = Field(
+        default=None, description="Новый признак активности. null — «Без типа»."
     )
     status: Omittable[CardStatus] = Field(
         default_factory=omitted,
@@ -208,7 +215,10 @@ class CardRead(CardFields):
     status: CardStatus = Field(
         description="Статус для текущего пользователя. Автор видит planned как active."
     )
-    is_activity: bool = Field(description="Карточка помечена как активность.")
+    is_activity: bool | None = Field(
+        description="Признак активности. null — «Без типа»."
+    )
+    currency: CardCurrency = Field(description="Валюта цены карточки.")
     reactions: list[ReactionRead] = Field(description="Реакции участников на карточку.")
 
     @field_serializer("price_min", "price_max", when_used="json")

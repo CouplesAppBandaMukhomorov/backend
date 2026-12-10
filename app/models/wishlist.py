@@ -21,6 +21,13 @@ class CardPriority(StrEnum):
     HIGH = "high"
 
 
+class CardCurrency(StrEnum):
+    RUB = "RUB"
+    USD = "USD"
+    EUR = "EUR"
+    KZT = "KZT"
+
+
 class CardReaction(StrEnum):
     LIKE = "like"
     WANT = "want"
@@ -61,6 +68,10 @@ class WishlistCard(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "price_max IS NULL OR price_min IS NOT NULL",
             name="ck_wishlist_card_price_min",
         ),
+        CheckConstraint(
+            "currency IN ('RUB', 'USD', 'EUR', 'KZT')",
+            name="ck_wishlist_card_currency",
+        ),
     )
 
     folder_id: Mapped[uuid.UUID] = mapped_column(
@@ -73,9 +84,10 @@ class WishlistCard(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     link_url: Mapped[str | None] = mapped_column(String(2048))
     price_min: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     price_max: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    currency: Mapped[str] = mapped_column(String(3), server_default=CardCurrency.RUB)
     priority: Mapped[str | None] = mapped_column(String(8))
     status: Mapped[str] = mapped_column(String(12), default=CardStatus.ACTIVE)
-    is_activity: Mapped[bool] = mapped_column(Boolean)
+    is_activity: Mapped[bool | None] = mapped_column(Boolean)
 
     author: Mapped[User] = relationship()
     reactions: Mapped[list["WishlistReaction"]] = relationship(

@@ -1,6 +1,10 @@
+import hashlib
+import json
+
 import pytest_asyncio
 from sqlalchemy import func, select
 
+from app.models.buildin import RequestReplay
 from app.models.wishlist import (
     WishlistCard,
     WishlistComment,
@@ -320,6 +324,107 @@ async def test_moving_card_keeps_activity_when_destination_allows_it(
     )
     assert response.status_code == 200, response.text
     assert response.json()["is_activity"] is False
+
+
+async def test_card_currency_and_no_type_survive_updates_and_moves(client, make_couple):
+    _, headers, _ = await make_couple()
+    folders = {
+        folder["preset"]: folder for folder in await get_folders(client, headers)
+    }
+    card = await create_card(client, headers, folders["dates"], is_activity=None)
+    assert card["currency"] == "RUB"
+    assert card["is_activity"] is None
+    url = f"{API}/cards/{card['id']}"
+
+    for currency in ("USD", "EUR", "KZT", "RUB"):
+        response = await client.patch(url, json={"currency": currency}, headers=headers)
+        assert response.status_code == 200, response.text
+        assert response.json()["currency"] == currency
+        assert response.json()["is_activity"] is None
+
+    response = await client.patch(
+        url, json={"folder_id": folders["goals"]["id"]}, headers=headers
+    )
+    assert response.status_code == 200, response.text
+    assert (await client.get(url, headers=headers)).json()["is_activity"] is None
+    cards = await get_cards(client, headers, folder_id=folders["goals"]["id"])
+    assert cards[0]["is_activity"] is None
+
+    for activity in (False, None):
+        response = await client.patch(url, json={"is_activity": activity}, headers=headers)
+        assert response.status_code == 200, response.text
+        assert (await client.get(url, headers=headers)).json()["is_activity"] is activity
+
+    for currency in ("GBP", None):
+        response = await client.post(
+            f"{API}/cards",
+            json={
+                "folder_id": folders["dates"]["id"],
+                "title": "Идея",
+                "currency": currency,
+            },
+            headers=headers,
+        )
+        assert response.status_code == 422
+        response = await client.patch(url, json={"currency": currency}, headers=headers)
+        assert response.status_code == 422
+
+
+async def test_card_creation_preserves_legacy_replay_keys(
+    client, make_couple, session_factory
+):
+    _, headers, _ = await make_couple()
+    folder = next(
+        folder
+        for folder in await get_folders(client, headers)
+        if folder["preset"] == "dates"
+    )
+    headers = {**headers, "Idempotency-Key": "legacy-card"}
+    url = f"{API}/cards"
+    payload = {"folder_id": folder["id"], "title": "Идея"}
+    response = await client.post(url, json=payload, headers=headers)
+    assert response.status_code == 201, response.text
+    assert response.json()["is_activity"] is True
+    card_id = response.json()["id"]
+    response = await client.post(url, json={**payload, "is_activity": None}, headers=headers)
+    assert response.status_code == 409, response.text
+
+    legacy_payload = {
+        **payload,
+        **dict.fromkeys(
+            ("description", "photo_url", "link_url", "price_min", "price_max", "priority", "is_activity")
+        ),
+    }
+    legacy_digest = hashlib.sha256(
+        json.dumps(legacy_payload, sort_keys=True).encode()
+    ).hexdigest()
+    async with session_factory() as session:
+        replay = await session.scalar(
+            select(RequestReplay).where(RequestReplay.key == "legacy-card")
+        )
+        replay.digest = legacy_digest
+        await session.commit()
+
+    response = await client.post(url, json={**payload, "currency": "RUB"}, headers=headers)
+    assert response.status_code == 201, response.text
+    assert response.json()["id"] == card_id
+    response = await client.post(url, json={**payload, "is_activity": None}, headers=headers)
+    assert response.status_code == 201, response.text
+    assert response.json()["id"] == card_id
+    assert response.json()["is_activity"] is True
+    response = await client.post(url, json={**payload, "currency": "USD"}, headers=headers)
+    assert response.status_code == 409, response.text
+
+    headers["Idempotency-Key"] = "card-without-type"
+    payload.update(is_activity=None, currency="USD")
+    response = await client.post(url, json=payload, headers=headers)
+    assert response.status_code == 201, response.text
+    card = response.json()
+    assert card["currency"] == "USD"
+    assert card["is_activity"] is None
+    response = await client.post(url, json=payload, headers=headers)
+    assert response.status_code == 201, response.text
+    assert response.json()["id"] == card["id"]
 
 
 async def test_patch_rejects_null_required_values_and_clears_optional_values(

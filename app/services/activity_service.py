@@ -84,19 +84,26 @@ async def record(
             )
 
 
+def _replay_digest(payload: dict) -> str:
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
 async def replay(
     db: AsyncSession,
     user_id: uuid.UUID,
     scope: str,
     key: str | None,
     payload: dict,
+    *,
+    legacy_payload: dict | None = None,
 ) -> tuple[RequestReplay | None, RequestReplay | None]:
     if not key:
         return None, None
-    digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    digest = _replay_digest(payload)
     previous = await db.get(RequestReplay, (user_id, scope, key))
     if previous is not None:
-        if previous.digest != digest:
+        legacy_digest = _replay_digest(legacy_payload) if legacy_payload is not None else None
+        if previous.digest not in (digest, legacy_digest):
             raise Conflict(
                 "Idempotency key already used with different data",
                 code="idempotency_conflict",
