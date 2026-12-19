@@ -1,9 +1,17 @@
 from datetime import date
+from typing import Literal
 
-from pydantic import SecretStr, BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr, StrictBool, field_validator
+
+ConsentVersion = Literal["1.0"]
 
 
 class RegisterRequest(BaseModel):
+    personal_data_consent: StrictBool = Field(
+        description="Явное согласие на обработку персональных данных.", json_schema_extra={"const": True},
+    )
+    document_version: ConsentVersion = Field(description="Версия показанного пользователю текста согласия.")
+
     email: EmailStr = Field(
         description="Email нового аккаунта. Он же логин, поэтому должен быть уникальным.",
         examples=["ann@example.com"],
@@ -29,6 +37,13 @@ class RegisterRequest(BaseModel):
         examples=["1997-05-12"],
     )
 
+    @field_validator("personal_data_consent")
+    @classmethod
+    def require_consent(cls, value: bool) -> bool:
+        if not value:
+            raise ValueError("Personal data consent is required")
+        return value
+
 
 class LoginRequest(BaseModel):
     email: EmailStr = Field(description="Email аккаунта.", examples=["ann@example.com"])
@@ -41,6 +56,8 @@ class LoginRequest(BaseModel):
 
 
 class GoogleLoginRequest(BaseModel):
+    personal_data_consent: StrictBool | None = Field(default=None, description="Обязательно для нового аккаунта.")
+    document_version: ConsentVersion | None = Field(default=None, description="Версия показанного текста согласия.")
     current_password: SecretStr | None = Field(
         default=None, description="Пароль существующего аккаунта при первой привязке Google.",
     )

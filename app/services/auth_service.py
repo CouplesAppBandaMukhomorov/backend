@@ -5,7 +5,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.errors import BadRequest, Conflict, Unauthorized
+from app.core.errors import ApiError, BadRequest, Conflict, Unauthorized
 from app.core.security import (
     REFRESH_TOKEN_TYPE,
     create_access_token,
@@ -16,7 +16,8 @@ from app.core.security import (
 )
 from app.integrations.google.oauth import verify_id_token
 from app.models.user import User
-from app.schemas.auth import LoginRequest, RegisterRequest, TokenPair
+from app.models.user_consent import UserConsent
+from app.schemas.auth import GoogleLoginRequest, LoginRequest, RegisterRequest, TokenPair
 
 
 def issue_tokens(user: User) -> TokenPair:
@@ -33,6 +34,10 @@ async def get_by_email(db: AsyncSession, email: str) -> User | None:
     return result.scalar_one_or_none()
 
 
+def add_new_user(db: AsyncSession, user: User, document_version: str) -> None:
+    db.add(UserConsent(user=user, consent_type="personal_data", document_version=document_version))
+
+
 async def register(db: AsyncSession, payload: RegisterRequest) -> TokenPair:
     if await get_by_email(db, payload.email) is not None:
         raise Conflict("This email is already registered", code="email_already_registered")
@@ -42,11 +47,13 @@ async def register(db: AsyncSession, payload: RegisterRequest) -> TokenPair:
         display_name=payload.display_name.strip(),
         birthday=payload.birthday,
     )
-    db.add(user)
+    add_new_user(db, user, payload.document_version)
     try:
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
+        if await get_by_email(db, payload.email) is None:
+            raise ApiError("Could not save account", code="account_save_failed", status_code=500) from exc
         raise Conflict("This email is already registered", code="email_already_registered") from exc
     await db.refresh(user)
     return issue_tokens(user)
@@ -75,9 +82,9 @@ async def change_password(
 
 
 async def login_with_google(
-    db: AsyncSession, id_token: str, current_password: str | None = None,
+    db: AsyncSession, payload: GoogleLoginRequest,
 ) -> TokenPair:
-    claims = await verify_id_token(id_token)
+    claims = await verify_id_token(payload.id_token)
     google_sub = claims["sub"]
     email = claims["email"].lower()
 
@@ -89,7 +96,10 @@ async def login_with_google(
     user = await db.scalar(select(User).where(User.email == email).with_for_update().execution_options(
         populate_existing=True,
     ))
+    creating_account = user is None
     if user is None:
+        if not payload.personal_data_consent or payload.document_version is None:
+            raise Conflict("Personal data consent is required", code="personal_data_consent_required")
         user = User(
             email=email,
             password_hash=None,
@@ -97,8 +107,9 @@ async def login_with_google(
             display_name=claims.get("name") or email.split("@")[0],
             avatar_url=claims.get("picture"),
         )
-        db.add(user)
+        add_new_user(db, user, payload.document_version)
     else:
+        current_password = payload.current_password.get_secret_value() if payload.current_password else None
         if user.google_sub == google_sub:
             return issue_tokens(user)
         if (
@@ -116,6 +127,8 @@ async def login_with_google(
         existing = await db.scalar(select(User).where(User.google_sub == google_sub))
         if existing is not None:
             return issue_tokens(existing)
+        if not creating_account or await get_by_email(db, email) is None:
+            raise ApiError("Could not save account", code="account_save_failed", status_code=500) from exc
         raise Conflict("Verify the existing account before linking Google", code="google_link_proof_required") from exc
     await db.refresh(user)
     return issue_tokens(user)

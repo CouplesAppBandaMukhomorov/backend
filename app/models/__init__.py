@@ -8,6 +8,7 @@ from app.models.google_credential import GoogleCredential
 from app.models.invitation import Invitation, InvitationStatus
 from app.models.note import Note
 from app.models.user import User
+from app.models.user_consent import UserConsent
 from app.models.wishlist import WishlistCard, WishlistComment, WishlistFolder, WishlistReaction
 
 __all__ = [
@@ -28,6 +29,7 @@ __all__ = [
     "InvitationStatus",
     "Note",
     "User",
+    "UserConsent",
     "WishlistCard",
     "WishlistComment",
     "WishlistFolder",

@@ -3,12 +3,68 @@ import uuid
 import httpx
 import pytest
 import respx
+from sqlalchemy import select
 
 from app.models.user import User
+from app.models.user_consent import UserConsent
+from app.services import auth_service
 from tests.conftest import GOOGLE_CLIENT_ID, PASSWORD
 
 
-async def test_register_returns_tokens_and_profile(client, register, auth_headers):
+async def assert_consent(session_factory, email):
+    async with session_factory() as db:
+        consent = (await db.scalars(select(UserConsent))).one()
+        assert consent.user_id == await db.scalar(select(User.id).where(User.email == email))
+        assert consent.consent_type == "personal_data"
+        assert consent.document_version == "1.0"
+        assert consent.accepted_at is not None
+
+
+@pytest.mark.parametrize("fields", [
+    {},
+    {"personal_data_consent": True},
+    {"document_version": "1.0"},
+    {"personal_data_consent": False, "document_version": "1.0"},
+    {"personal_data_consent": 1, "document_version": "1.0"},
+    {"personal_data_consent": "true", "document_version": "1.0"},
+    {"personal_data_consent": True, "document_version": "0.9"},
+])
+async def test_register_requires_consent(client, session_factory, fields):
+    response = await client.post(
+        "/api/v1/auth/register",
+        json={"email": "alice@example.com", "password": PASSWORD, "display_name": "Alice", **fields},
+    )
+    assert response.status_code == 422
+    async with session_factory() as db:
+        assert await db.scalar(select(User.id)) is None
+        assert await db.scalar(select(UserConsent.id)) is None
+
+
+@pytest.mark.parametrize("endpoint", ["register", "google"])
+async def test_consent_integrity_error_rolls_back_registration(client, session_factory, monkeypatch, endpoint):
+    async def verify_token(token):
+        return {"sub": "google-123", "email": "alice@example.com"}
+
+    def invalid_consent(**fields):
+        fields["consent_type"] = None
+        return UserConsent(**fields)
+
+    monkeypatch.setattr(auth_service, "verify_id_token", verify_token)
+    monkeypatch.setattr(auth_service, "UserConsent", invalid_consent)
+    payload = {"personal_data_consent": True, "document_version": "1.0"}
+    if endpoint == "register":
+        payload.update(email="alice@example.com", password=PASSWORD, display_name="Alice")
+    else:
+        payload.update(id_token="fake-token")
+    response = await client.post(f"/api/v1/auth/{endpoint}", json=payload)
+    assert response.status_code == 500
+    assert response.json()["code"] == "account_save_failed"
+    async with session_factory() as db:
+        assert await db.scalar(select(User.id)) is None
+        assert await db.scalar(select(UserConsent.id)) is None
+
+
+async def test_register_returns_tokens_and_profile(client, register, auth_headers, session_factory):
     tokens = await register("alice@example.com", display_name="Alice")
 
     assert tokens["token_type"] == "bearer"
@@ -20,6 +76,7 @@ async def test_register_returns_tokens_and_profile(client, register, auth_header
     body = response.json()
     assert body["email"] == "alice@example.com"
     assert body["display_name"] == "Alice"
+    await assert_consent(session_factory, "alice@example.com")
 
 
 async def test_register_rejects_duplicate_email(client, register):
@@ -27,7 +84,10 @@ async def test_register_rejects_duplicate_email(client, register):
 
     response = await client.post(
         "/api/v1/auth/register",
-        json={"email": "alice@example.com", "password": PASSWORD, "display_name": "Other"},
+        json={
+            "email": "alice@example.com", "password": PASSWORD, "display_name": "Other",
+            "personal_data_consent": True, "document_version": "1.0",
+        },
     )
     assert response.status_code == 409
     assert response.json()["code"] == "email_already_registered"
@@ -339,7 +399,7 @@ async def test_profile_rejects_couple_answer_in_wrong_section(client, register, 
     ]
 
 
-async def test_google_login_creates_user(client):
+async def test_google_login_creates_user(client, session_factory):
     with respx.mock(assert_all_called=False) as router:
         router.get("https://oauth2.googleapis.com/tokeninfo").mock(
             return_value=httpx.Response(
@@ -353,7 +413,19 @@ async def test_google_login_creates_user(client):
                 },
             )
         )
-        response = await client.post("/api/v1/auth/google", json={"id_token": "fake-id-token"})
+        url = "/api/v1/auth/google"
+        token = {"id_token": "fake-id-token"}
+        for fields in ({}, {"personal_data_consent": False, "document_version": "1.0"}):
+            rejected = await client.post(url, json={**token, **fields})
+            assert rejected.status_code == 409
+            assert rejected.json()["code"] == "personal_data_consent_required"
+        async with session_factory() as db:
+            assert await db.scalar(select(User.id)) is None
+        response = await client.post(
+            url, json={**token, "personal_data_consent": True, "document_version": "1.0"},
+        )
+        assert (await client.post(url, json=token)).status_code == 200
+        await assert_consent(session_factory, "bob@example.com")
 
     assert response.status_code == 200, response.text
     assert response.json()["access_token"]

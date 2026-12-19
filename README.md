@@ -109,11 +109,30 @@ uvicorn app.main:app --reload
 ### Auth
 
 ```
-POST   /auth/register        {email, password, display_name, birthday?} -> {access_token, refresh_token, ...}
+POST   /auth/register        {email, password, display_name, personal_data_consent, document_version, birthday?} -> {access_token, refresh_token, ...}
 POST   /auth/login           {email, password}
-POST   /auth/google          {id_token, current_password?}
+POST   /auth/google          {id_token, current_password?, personal_data_consent?, document_version?}
 POST   /auth/refresh         {refresh_token}
 ```
+
+#### Согласие на обработку персональных данных
+
+При создании аккаунта добавьте в тело запроса два поля.
+
+```json
+{
+  "personal_data_consent": true,
+  "document_version": "1.0"
+}
+```
+
+Передавайте фактическое значение галочки и версию показанного текста. Для новой редакции используйте новую версию. Не подставляйте согласие автоматически.
+
+- `POST /auth/register` требует оба поля. Если согласие отсутствует, равно `false` или версия неверна, сервер вернёт `422 validation_error`.
+- `POST /auth/google` можно вызвать с одним `id_token`. При ответе `409 personal_data_consent_required` покажите текст и галочку. После подтверждения повторите запрос с `id_token` и обоими полями. Неверный тип или неподдерживаемая версия дают `422 validation_error`.
+- Для повторного входа и привязки Google к существующему аккаунту согласие не требуется. При `409 google_link_proof_required` нужен пароль.
+
+Сервер сохраняет идентификатор пользователя, тип `personal_data`, версию и время принятия в UTC в таблице `user_consents` вместе с созданием аккаунта. Для существующих аккаунтов записи автоматически не создаются.
 
 ### Профиль
 

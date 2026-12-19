@@ -90,6 +90,7 @@ async def register(client):
         birthday: str | None = None,
     ) -> dict:
         payload = {"email": email, "password": password, "display_name": display_name}
+        payload.update(personal_data_consent=True, document_version="1.0")
         if birthday is not None:
             payload["birthday"] = birthday
         response = await client.post("/api/v1/auth/register", json=payload)
