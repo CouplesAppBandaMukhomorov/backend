@@ -1,11 +1,12 @@
+import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends
+from fastapi import APIRouter, Body, Depends, File, Path, Request, Response, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
-from app.api.openapi import error_response
-from app.core.errors import Conflict
+from app.api.openapi import AVATAR_READ_RESPONSES, AVATAR_STORAGE_ERRORS, error_response
+from app.core.errors import BadRequest, Conflict
 from app.db.session import get_db
 from app.models.couple import Couple, CoupleMember
 from app.models.user import User
@@ -13,11 +14,20 @@ from app.schemas.buildin import EmailChangeConfirm, EmailChangeRequest
 from app.schemas.questionnaire import CoupleMemberQuestionnaire
 from app.schemas.user import (
     COUPLE_QUESTIONNAIRE_VERSION_EXAMPLE,
+    AvatarRead,
     PasswordChangeRequest,
     UserRead,
     UserUpdate,
 )
-from app.services import auth_service, couple_service, email_service, questionnaire_service, reminder_service
+from app.services import (
+    auth_service,
+    avatar_service,
+    couple_service,
+    email_service,
+    image_service,
+    questionnaire_service,
+    reminder_service,
+)
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -49,6 +59,62 @@ async def read_me(
     db: AsyncSession = Depends(get_db),
 ) -> UserRead:
     return to_user_read(user, await couple_service.get_couple_members(db, user.id))
+
+
+@router.post(
+    "/me/avatar",
+    status_code=201,
+    summary="Загрузить аватар профиля",
+    description="Устанавливает аватар текущего пользователя и возвращает ссылку на него.",
+    responses={
+        400: error_response("Неверный файл или формат. Код `avatar_invalid`."),
+        413: error_response("Файл больше 5 МиБ. Код `avatar_too_large`."),
+        500: error_response("Не удалось обновить профиль. Код `avatar_save_failed`."),
+        **AVATAR_STORAGE_ERRORS,
+    },
+)
+async def upload_my_avatar(
+    request: Request,
+    file: Annotated[
+        UploadFile, File(description="Одно статическое фото JPEG, PNG или WebP до 5 МиБ и 16 мегапикселей.")
+    ],
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> AvatarRead:
+    if len((await request.form()).multi_items()) != 1:
+        raise BadRequest("Expected one image in the file field", code="avatar_invalid")
+    data = await file.read(image_service.MAX_UPLOAD_BYTES + 1)
+    return AvatarRead(avatar_url=await avatar_service.save_avatar(db, user.id, data))
+
+
+@router.get(
+    "/{user_id}/avatar/{avatar_id}",
+    summary="Получить аватар пользователя",
+    description="Актуальный загруженный аватар доступен владельцу и его текущему партнёру.",
+    response_class=Response,
+    responses=AVATAR_READ_RESPONSES,
+)
+async def get_avatar(
+    user_id: Annotated[
+        uuid.UUID,
+        Path(description="ID владельца аватара.", examples=["e9d4fbcc-a250-4b76-a2fc-4dd5fd442fde"]),
+    ],
+    avatar_id: Annotated[
+        uuid.UUID,
+        Path(description="ID загруженного аватара.", examples=["f0c1a3f2-6f1e-4b6e-9d5a-2c9a1b7e4d31"]),
+    ],
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    if user_id != user.id:
+        members = await couple_service.get_couple_members(db, user.id)
+        if all(member.user_id != user_id for member in members):
+            raise image_service.image_not_found("avatar")
+    owner = await db.get(User, user_id, populate_existing=True)
+    if owner is None or owner.avatar_object_id != avatar_id:
+        raise image_service.image_not_found("avatar")
+    content = await avatar_service.read_avatar(db, user_id, avatar_id)
+    return Response(content, media_type=image_service.MEDIA_TYPE, headers=image_service.RESPONSE_HEADERS)
 
 
 @router.patch(
@@ -117,6 +183,10 @@ async def update_me(
 ) -> UserRead:
     await db.refresh(user, with_for_update=True)
     changes = payload.model_dump(exclude_unset=True)
+    previous_avatar_id = None
+    if "avatar_url" in changes and changes["avatar_url"] != user.avatar_url:
+        previous_avatar_id = user.avatar_object_id
+        user.avatar_object_id = None
     questionnaire = changes.pop("questionnaire", None)
     couple_questionnaire = changes.pop("couple_questionnaire", None)
     submitted_version = changes.pop("couple_questionnaire_version", None)
@@ -157,6 +227,7 @@ async def update_me(
         couple = await db.get(Couple, date_membership.couple_id)
         await reminder_service.reconcile_dates(db, couple)
     await db.commit()
+    await avatar_service.discard_avatar(user.id, previous_avatar_id)
     await db.refresh(user)
     return to_user_read(user, members)
 

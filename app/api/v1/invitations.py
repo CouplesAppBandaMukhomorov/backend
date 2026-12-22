@@ -1,10 +1,11 @@
+import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
-from app.api.openapi import error_response
+from app.api.openapi import AVATAR_READ_RESPONSES, error_response
 from app.db.session import get_db
 from app.models.user import User
 from app.schemas.invitation import (
@@ -12,7 +13,7 @@ from app.schemas.invitation import (
     InvitationPreview,
     InvitationRead,
 )
-from app.services import invitation_service
+from app.services import image_service, invitation_service
 
 router = APIRouter(prefix="/invitations", tags=["invitations"])
 
@@ -74,6 +75,8 @@ async def read_active_invitation(
     description=(
         "Превью перед принятием: кто приглашает, в какую пару и до какого числа действует код. "
         "Вызывать можно ещё до вступления в пару, нужен только свой access-токен.\n\n"
+        "У загруженного аватара в `inviter.avatar_url` ссылка действует до закрытия приглашения. "
+        "Для получения изображения нужен access-токен.\n\n"
         "Если срок истёк, статус вернётся как `expired`, отдельной ошибки не будет."
     ),
     responses={
@@ -86,6 +89,26 @@ async def read_invitation(
     db: AsyncSession = Depends(get_db),
 ) -> InvitationPreview:
     return await invitation_service.get_preview(db, code)
+
+
+@router.get(
+    "/{code}/avatar/{avatar_id}",
+    summary="Получить аватар по приглашению",
+    description="Возвращает текущий загруженный аватар пригласившего по действующему коду.",
+    dependencies=[Depends(get_current_user)],
+    response_class=Response,
+    responses=AVATAR_READ_RESPONSES,
+)
+async def read_invitation_avatar(
+    code: Annotated[str, CODE_PATH],
+    avatar_id: Annotated[
+        uuid.UUID,
+        Path(description="ID загруженного аватара.", examples=["f0c1a3f2-6f1e-4b6e-9d5a-2c9a1b7e4d31"]),
+    ],
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    content = await invitation_service.get_invitation_avatar(db, code, avatar_id)
+    return Response(content, media_type=image_service.MEDIA_TYPE, headers=image_service.RESPONSE_HEADERS)
 
 
 @router.post(

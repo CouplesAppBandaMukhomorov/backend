@@ -1,17 +1,20 @@
+import logging
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends, Path, Query, Response
+from fastapi import APIRouter, Body, Depends, File, Path, Query, Request, Response, UploadFile
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import get_current_couple, get_current_user
 from app.api.v1.calendar import RequestKey
 from app.api.openapi import error_response
-from app.core.errors import NotFound
+from app.core.errors import ApiError, BadRequest, NotFound
 from app.db.session import get_db
 from app.models.couple import Couple
 from app.models.user import User
-from app.models.wishlist import CardPriority, CardStatus
+from app.models.wishlist import CardPriority, CardStatus, WishlistPhoto
 from app.schemas.calendar import EventCreate, EventRead
 from app.schemas.wishlist import (
     CardCreate,
@@ -24,11 +27,13 @@ from app.schemas.wishlist import (
     FolderUpdate,
     ReactionInput,
     ReactionRead,
+    WishlistPhotoRead,
 )
-from app.services import couple_service, date_service, wishlist_service
+from app.services import couple_service, date_service, wishlist_photo_service, wishlist_service
 from app.services.wishlist_service import WishlistAccess
 
 router = APIRouter(prefix="/couple/wishlists", tags=["wishlists"])
+logger = logging.getLogger(__name__)
 
 FOLDER_NOT_FOUND = error_response(
     "Пара или папка недоступна. Коды: `couple_not_found`, `wishlist_folder_not_found`."
@@ -36,6 +41,14 @@ FOLDER_NOT_FOUND = error_response(
 CARD_NOT_FOUND = error_response(
     "Пара, папка или карточка недоступна. "
     "Коды: `couple_not_found`, `wishlist_folder_not_found`, `wishlist_card_not_found`."
+)
+FOLDER_WRITE_NOT_FOUND = error_response(
+    "Пара, папка или фото недоступны. "
+    "Коды: `couple_not_found`, `wishlist_folder_not_found`, `wishlist_photo_not_found`."
+)
+CARD_WRITE_NOT_FOUND = error_response(
+    "Пара, папка, карточка или фото недоступны. Коды: `couple_not_found`, "
+    "`wishlist_folder_not_found`, `wishlist_card_not_found`, `wishlist_photo_not_found`."
 )
 COMMENT_NOT_FOUND = error_response(
     "Пара, карточка или комментарий недоступны. "
@@ -49,6 +62,13 @@ INVALID_CARD = error_response(
     "Коды: `empty_update`, `wishlist_activity_disabled`, `wishlist_invalid_price`."
 )
 EXAMPLE_ID = "f0c1a3f2-6f1e-4b6e-9d5a-2c9a1b7e4d31"
+PHOTO_NOT_FOUND = error_response(
+    "Пара или фото недоступны. Коды: `couple_not_found`, `wishlist_photo_not_found`."
+)
+PHOTO_STORAGE_ERRORS = {
+    502: error_response("Ошибка запроса к хранилищу. Код: `wishlist_photo_storage_error`."),
+    503: error_response("Хранилище фото не настроено. Код: `wishlist_photo_storage_unconfigured`."),
+}
 Limit = Annotated[
     int,
     Query(
@@ -147,6 +167,84 @@ ReadAccess = Annotated[WishlistAccess, Depends(get_read_access)]
 WriteAccess = Annotated[WishlistAccess, Depends(get_write_access)]
 
 
+@router.post(
+    "/photos",
+    status_code=201,
+    summary="Загрузить фотографию для Копилки",
+    description="Загружает фото и возвращает URL для поля photo_url карточки или папки.",
+    responses={
+        400: error_response("Неверный файл или формат. Код: `wishlist_photo_invalid`."),
+        404: error_response("Пользователь не состоит в паре. Код: `couple_not_found`."),
+        413: error_response("Файл больше 5 МиБ. Код: `wishlist_photo_too_large`."),
+        500: error_response("Не удалось сохранить фото. Код: `wishlist_photo_save_failed`."),
+        **PHOTO_STORAGE_ERRORS,
+    },
+)
+async def upload_photo(
+    request: Request,
+    access: ReadAccess,
+    file: Annotated[UploadFile, File(description="Одно статическое фото JPEG, PNG или WebP до 5 МиБ.")],
+) -> WishlistPhotoRead:
+    if len((await request.form()).multi_items()) != 1:
+        raise BadRequest("Expected one image in the file field", code="wishlist_photo_invalid")
+    prefix = wishlist_photo_service.photo_url_prefix()
+    if prefix is None:
+        raise wishlist_photo_service.storage_unconfigured()
+    await access.db.rollback()
+    data = await file.read(wishlist_photo_service.MAX_UPLOAD_BYTES + 1)
+    webp = await run_in_threadpool(wishlist_photo_service.prepare_photo, data)
+    photo_id = uuid.uuid4()
+    await run_in_threadpool(wishlist_photo_service.store_photo, photo_id, webp)
+    try:
+        current = await get_wishlist_access(access.db, access.user_id, read_only=True)
+        if current.couple_id != access.couple_id:
+            raise NotFound("Couple membership changed", code="couple_not_found")
+        access.db.add(WishlistPhoto(id=photo_id, couple_id=access.couple_id, uploader_id=access.user_id))
+        await access.db.commit()
+    except (ApiError, SQLAlchemyError) as exc:
+        try:
+            await access.db.rollback()
+            # A commit can reach PostgreSQL even if the driver loses its reply.
+            if await access.db.get(WishlistPhoto, photo_id) is None:
+                await run_in_threadpool(wishlist_photo_service.discard_photo, photo_id)
+        except (ApiError, SQLAlchemyError):
+            logger.exception("Could not clean up wishlist photo %s", photo_id)
+        if isinstance(exc, ApiError):
+            raise
+        logger.exception("Could not save wishlist photo %s", photo_id)
+        raise ApiError(
+            "Could not save wishlist photo", code="wishlist_photo_save_failed", status_code=500
+        ) from exc
+    return WishlistPhotoRead(photo_url=f"{prefix}{photo_id}")
+
+
+@router.get(
+    "/photos/{photo_id}",
+    summary="Получить фотографию Копилки",
+    description="Возвращает загруженное фото, если оно доступно текущему участнику пары.",
+    response_class=Response,
+    responses={
+        200: {
+            "description": "Содержимое фото в формате WebP.",
+            "content": {"image/webp": {"schema": {"type": "string", "format": "binary"}}},
+        },
+        404: PHOTO_NOT_FOUND,
+        **PHOTO_STORAGE_ERRORS,
+    },
+)
+async def get_photo(
+    photo_id: Annotated[uuid.UUID, Path(description="Идентификатор фото.", examples=[EXAMPLE_ID])],
+    access: ReadAccess,
+) -> Response:
+    await wishlist_service.require_photo_access(access, photo_id)
+    await access.db.rollback()
+    content = await run_in_threadpool(wishlist_photo_service.read_photo, photo_id)
+    return Response(
+        content, media_type=wishlist_photo_service.MEDIA_TYPE,
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
 @router.get(
     "/folders",
     summary="Список папок Копилки",
@@ -164,9 +262,7 @@ async def list_folders(access: ReadAccess) -> list[FolderRead]:
     status_code=201,
     summary="Создать папку Копилки",
     description="Создаёт общую или приватную папку. Для вишлиста флаг активности всегда выключен.",
-    responses={
-        404: error_response("Пользователь не состоит в паре. Код: `couple_not_found`.")
-    },
+    responses={404: PHOTO_NOT_FOUND},
 )
 async def create_folder(payload: FolderCreateBody, access: WriteAccess) -> FolderRead:
     return await wishlist_service.create_folder(access, payload)
@@ -190,7 +286,7 @@ async def get_folder(folder_id: FolderId, access: ReadAccess) -> FolderRead:
     responses={
         400: error_response("В теле нет полей для изменения. Код: `empty_update`."),
         403: FORBIDDEN,
-        404: FOLDER_NOT_FOUND,
+        404: FOLDER_WRITE_NOT_FOUND,
     },
 )
 async def update_folder(
@@ -273,7 +369,7 @@ async def list_cards(
     status_code=201,
     summary="Создать карточку Копилки",
     description="Добавляет карточку в выбранную папку в статусе active. В личный вишлист добавляет его владелец.",
-    responses={400: INVALID_CARD, 403: FORBIDDEN, 404: FOLDER_NOT_FOUND},
+    responses={400: INVALID_CARD, 403: FORBIDDEN, 404: FOLDER_WRITE_NOT_FOUND},
 )
 async def create_card(payload: CardCreateBody, access: WriteAccess, key: RequestKey = None) -> CardRead:
     return await wishlist_service.create_card(access, payload, key)
@@ -297,7 +393,7 @@ async def get_card(card_id: CardId, access: ReadAccess) -> CardRead:
         "Отметить карточку выполненной может любой участник с доступом. "
         "Статус planned в общем вишлисте может поставить только партнёр автора."
     ),
-    responses={400: INVALID_CARD, 403: FORBIDDEN, 404: CARD_NOT_FOUND},
+    responses={400: INVALID_CARD, 403: FORBIDDEN, 404: CARD_WRITE_NOT_FOUND},
 )
 async def update_card(
     card_id: CardId, payload: CardUpdateBody, access: WriteAccess

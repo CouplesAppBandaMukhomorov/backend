@@ -139,8 +139,24 @@ POST   /auth/refresh         {refresh_token}
 ```
 GET    /users/me
 PATCH  /users/me             {display_name?, avatar_url?, birthday?, questionnaire?, couple_questionnaire?, couple_questionnaire_version?}
+POST   /users/me/avatar      multipart/form-data с полем file -> 201 {avatar_url}
 PATCH  /users/me/password    {current_password, new_password} -> 204
 ```
+
+Загрузка сразу устанавливает аватар профиля и доступна без пары. Передайте один
+статический JPEG, PNG или WebP до 5 МиБ и 16 мегапикселей. API сохраняет WebP без
+метаданных с длинной стороной до 512 пикселей. Внешнюю ссылку или `null` для удаления
+аватара по-прежнему можно передать в `PATCH /users/me`.
+
+Владелец и текущий партнёр получают файл по `GET` на `avatar_url` с
+`Authorization: Bearer <access_token>`. Для загруженного аватара в превью приглашения
+`inviter.avatar_url` содержит ссылку с кодом приглашения. Она открывается с Bearer-токеном, пока код
+действует и аватар актуален. Для отображения в браузере загрузите файл
+авторизованным запросом и передайте в `<img>` URL из `URL.createObjectURL`.
+
+Аватарки используют тот же приватный бакет, параметры `WISHLIST_PHOTO_S3_*` и
+`API_SERVER_URL`, что и фото Копилки. Выдайте сервисному ключу права
+`s3:PutObject`, `s3:GetObject` и `s3:DeleteObject` на префикс `avatars/`.
 
 `questionnaire` — анкета о себе, `couple_questionnaire` — личные ответы на вопросы анкеты
 текущей пары. Активные ответы также доступны в `members[].couple_questionnaire` при чтении пары.
@@ -269,6 +285,8 @@ DELETE /couple/notes/{note_id}        204, безвозвратно
 
 | Метод | Путь | Что делает |
 | --- | --- | --- |
+| POST | `/photos` | Загрузка фото, возвращает `photo_url` |
+| GET | `/photos/{photo_id}` | Чтение фото с Bearer-токеном и проверкой доступа |
 | GET, POST | `/folders` | Список доступных папок и создание папки |
 | GET, PATCH, DELETE | `/folders/{folder_id}` | Чтение, изменение и удаление папки |
 | GET, POST | `/cards` | Поиск и фильтрация карточек, создание карточки в указанной папке |
@@ -299,6 +317,23 @@ DELETE /couple/notes/{note_id}        204, безвозвратно
   Поле `currency` принимает `RUB`, `USD`, `EUR` или `KZT`. Валюта по умолчанию — `RUB`.
 - При выходе из пары приватные папки и преднастроенный личный вишлист вышедшего участника
   удаляются, а оставшиеся скрытые статусы сбрасываются. При удалении пары удаляются все её папки.
+
+Для загрузки передайте один файл в поле `file` формы `multipart/form-data` и добавьте
+`Authorization: Bearer <access_token>`. Допустимы статические JPEG, PNG и WebP до 5 МиБ
+и 16 мегапикселей. В ответе `201` придёт `{"photo_url":"https://api.coupled.ru/api/v1/couple/wishlists/photos/<uuid>"}`.
+Передайте полученный URL в `photo_url` при создании или обновлении карточки либо папки.
+`GET` по этому URL требует тот же заголовок и возвращает `image/webp`. В браузере загрузите
+двоичные данные через авторизованный запрос и передайте в `<img>` URL из `URL.createObjectURL`.
+Фото без привязок доступно загрузившему его участнику. После привязки доступ определяется
+видимостью карточек и папок, где оно используется.
+
+Чтобы включить загрузку, настройте закрытый бакет S3 и укажите публичный адрес API в
+`API_SERVER_URL`. Задайте `WISHLIST_PHOTO_S3_BUCKET` и `WISHLIST_PHOTO_S3_REGION`
+(по умолчанию `us-east-1`), для S3-совместимого провайдера укажите
+`WISHLIST_PHOTO_S3_ENDPOINT` с адресом его API. В CI/CD эти значения задаются как Variables,
+а `WISHLIST_PHOTO_S3_ACCESS_KEY_ID` и `WISHLIST_PHOTO_S3_SECRET_ACCESS_KEY` — как Secrets.
+Ключу нужны права `s3:PutObject`, `s3:GetObject` и `s3:DeleteObject` на префикс `wishlists/`.
+Отвязанные изображения остаются в бакете.
 
 ## Формат события
 

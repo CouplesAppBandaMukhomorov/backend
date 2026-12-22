@@ -20,6 +20,12 @@ class Settings(BaseSettings):
     api_v1_prefix: str = "/api/v1"
     api_server_url: str = ""
 
+    wishlist_photo_s3_endpoint: str = ""
+    wishlist_photo_s3_region: str = "us-east-1"
+    wishlist_photo_s3_bucket: str = ""
+    wishlist_photo_s3_access_key_id: str = ""
+    wishlist_photo_s3_secret_access_key: str = ""
+
     database_url: str = "postgresql+asyncpg://couple:couple@localhost:5432/couple"
 
     jwt_secret: str = "dev-secret-change-me-with-at-least-32-bytes"

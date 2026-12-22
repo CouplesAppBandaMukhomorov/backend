@@ -35,6 +35,17 @@ class CardReaction(StrEnum):
     DISLIKE = "dislike"
 
 
+class WishlistPhoto(UUIDPrimaryKeyMixin, Base):
+    __tablename__ = "wishlist_photos"
+
+    couple_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("couples.id", ondelete="CASCADE"), index=True
+    )
+    uploader_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+
+
 class WishlistFolder(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "wishlist_folders"
     __table_args__ = (
@@ -50,6 +61,9 @@ class WishlistFolder(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     owner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
     title: Mapped[str | None] = mapped_column(String(50))
     photo_url: Mapped[str | None] = mapped_column(String(2048))
+    photo_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("wishlist_photos.id", ondelete="SET NULL"), index=True
+    )
     preset: Mapped[str | None] = mapped_column(String(24))
     is_private: Mapped[bool] = mapped_column(Boolean, default=False)
     is_wishlist: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -81,6 +95,9 @@ class WishlistCard(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     title: Mapped[str] = mapped_column(String(80))
     description: Mapped[str | None] = mapped_column(Text)
     photo_url: Mapped[str | None] = mapped_column(String(2048))
+    photo_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("wishlist_photos.id", ondelete="SET NULL"), index=True
+    )
     link_url: Mapped[str | None] = mapped_column(String(2048))
     price_min: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     price_max: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))

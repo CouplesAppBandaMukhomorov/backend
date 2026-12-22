@@ -6,6 +6,12 @@ from pydantic.json_schema import models_json_schema
 from app.schemas.errors import ErrorResponse, ValidationErrorResponse
 
 ERROR_CODES: dict[str, tuple[int, str]] = {
+    "avatar_invalid": (400, "Нужен один статический JPEG, PNG или WebP до 16 мегапикселей."),
+    "avatar_too_large": (413, "Файл аватара превышает 5 МиБ."),
+    "avatar_not_found": (404, "Аватар отсутствует или недоступен."),
+    "avatar_save_failed": (500, "Не удалось обновить аватар профиля."),
+    "avatar_storage_error": (502, "Хранилище аватарок вернуло ошибку или недоступно."),
+    "avatar_storage_unconfigured": (503, "Для аватарок нужен настроенный S3, а для загрузки также API_SERVER_URL."),
     "automatic_event_read_only": (403, "Важную дату изменяют в профиле участника или пары."),
     "card_not_schedulable": (400, "Карточка недоступна для планирования по статусу или признаку активности."),
     "date_forbidden": (403, "Действие доступно только автору свидания или его партнёру согласно роли."),
@@ -54,6 +60,12 @@ ERROR_CODES: dict[str, tuple[int, str]] = {
     "wishlist_folder_not_found": (404, "Папка Копилки не найдена или недоступна участнику."),
     "wishlist_card_not_found": (404, "Карточка Копилки не найдена или недоступна участнику."),
     "wishlist_comment_not_found": (404, "Комментарий не найден в этой карточке."),
+    "wishlist_photo_not_found": (404, "Фото Копилки не найдено или недоступно участнику."),
+    "wishlist_photo_invalid": (400, "Нужен один статический JPEG, PNG или WebP до 16 мегапикселей."),
+    "wishlist_photo_too_large": (413, "Файл фото превышает 5 МиБ."),
+    "wishlist_photo_save_failed": (500, "Не удалось записать метаданные фото."),
+    "wishlist_photo_storage_error": (502, "Хранилище фото вернуло ошибку или недоступно."),
+    "wishlist_photo_storage_unconfigured": (503, "Для фото нужен настроенный S3, а для загрузки также API_SERVER_URL."),
     "wishlist_forbidden": (403, "Текущему участнику не разрешено это изменение в Копилке."),
     "wishlist_activity_disabled": (400, "В папке отключены активности."),
     "wishlist_invalid_price": (400, "Для диапазона цен нужна нижняя граница не выше верхней."),
@@ -98,7 +110,8 @@ API_DESCRIPTION = (
     "\n"
     "- **База URL.** Все эндпоинты живут под `/api/v1`. Пути ниже указаны относительно корня, "
     "итоговый адрес — `<хост>/api/v1/...`.\n"
-    "- **Формат.** Только JSON, тело запроса отправляйте с `Content-Type: application/json`.\n"
+    "- **Формат.** Тело запроса отправляйте как JSON. Для загрузки фото используйте "
+    "`multipart/form-data`, для получения фото API возвращает `image/webp`.\n"
     "- **Даты и время.** ISO 8601: даты как `YYYY-MM-DD`, моменты времени — с таймзоной "
     "(`2026-10-14T19:00:00+03:00`) или с `Z`.\n"
     "- **Пустые ответы.** Эндпоинты с кодом `204` тела не возвращают вообще, не пытайтесь его распарсить.\n"
@@ -345,6 +358,20 @@ def error_response(description: str) -> dict:
         "description": description,
         "content": {"application/json": {"schema": {"$ref": ERROR_REF}}},
     }
+
+
+AVATAR_STORAGE_ERRORS = {
+    502: error_response("Ошибка запроса к хранилищу. Код `avatar_storage_error`."),
+    503: error_response("Хранилище аватарок не настроено. Код `avatar_storage_unconfigured`."),
+}
+AVATAR_READ_RESPONSES = {
+    200: {
+        "description": "Содержимое аватарки в формате WebP.",
+        "content": {"image/webp": {"schema": {"type": "string", "format": "binary"}}},
+    },
+    404: error_response("Аватар отсутствует или недоступен. Код `avatar_not_found`."),
+    **AVATAR_STORAGE_ERRORS,
+}
 
 
 def _collect_refs(node: object) -> set[str]:

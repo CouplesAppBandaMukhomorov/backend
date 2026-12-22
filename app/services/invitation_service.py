@@ -16,7 +16,7 @@ from app.models.invitation import Invitation, InvitationStatus
 from app.models.user import User
 from app.schemas.invitation import InvitationAcceptResponse, InvitationPreview, InvitationRead
 from app.schemas.user import UserShort
-from app.services import reminder_service, couple_service, wishlist_service
+from app.services import avatar_service, couple_service, image_service, reminder_service, wishlist_service
 
 CODE_ALPHABET = string.ascii_uppercase + string.digits
 CODE_LENGTH = 8
@@ -64,6 +64,7 @@ async def load_by_code(db: AsyncSession, code: str) -> Invitation:
         select(Invitation)
         .where(Invitation.code == code.strip().upper())
         .options(joinedload(Invitation.inviter), joinedload(Invitation.invited_user))
+        .execution_options(populate_existing=True)
     )
     invitation = (await db.execute(stmt)).scalar_one_or_none()
     if invitation is None:
@@ -127,20 +128,51 @@ async def get_active_invitation(db: AsyncSession, user: User) -> InvitationRead 
     return to_invitation_read(invitation)
 
 
+async def invitation_allows_avatar(db: AsyncSession, invitation: Invitation) -> bool:
+    if (
+        invitation.status != InvitationStatus.PENDING.value
+        or _ensure_aware(invitation.expires_at) <= utcnow()
+    ):
+        return False
+    member = await couple_service.get_membership(db, invitation.inviter_id)
+    return member is not None and member.couple_id == invitation.couple_id
+
+
 async def get_preview(db: AsyncSession, code: str) -> InvitationPreview:
     invitation = await load_by_code(db, code)
     if invitation.status == InvitationStatus.PENDING.value and _ensure_aware(invitation.expires_at) <= utcnow():
         invitation.status = InvitationStatus.EXPIRED.value
         await db.commit()
     couple = await db.get(Couple, invitation.couple_id)
+    inviter = UserShort.model_validate(invitation.inviter)
+    avatar_id = invitation.inviter.avatar_object_id
+    if avatar_id is not None:
+        inviter.avatar_url = (
+            image_service.api_url(f"/invitations/{invitation.code}/avatar/{avatar_id}")
+            if await invitation_allows_avatar(db, invitation)
+            else None
+        )
     return InvitationPreview(
         code=invitation.code,
         status=invitation.status,
         couple_id=invitation.couple_id,
         couple_title=couple.title if couple else None,
         expires_at=invitation.expires_at,
-        inviter=UserShort.model_validate(invitation.inviter),
+        inviter=inviter,
     )
+
+
+async def get_invitation_avatar(db: AsyncSession, code: str, avatar_id: uuid.UUID) -> bytes:
+    try:
+        invitation = await load_by_code(db, code)
+    except NotFound as exc:
+        raise image_service.image_not_found("avatar") from exc
+    if (
+        invitation.inviter.avatar_object_id != avatar_id
+        or not await invitation_allows_avatar(db, invitation)
+    ):
+        raise image_service.image_not_found("avatar")
+    return await avatar_service.read_avatar(db, invitation.inviter_id, avatar_id)
 
 
 async def accept_invitation(db: AsyncSession, user: User, code: str) -> InvitationAcceptResponse:
