@@ -9,7 +9,9 @@ from app.models.invitation import Invitation, InvitationStatus
 from app.models.note import Note
 from app.models.user import User
 from app.models.user_consent import UserConsent
-from app.models.wishlist import WishlistCard, WishlistComment, WishlistFolder, WishlistReaction
+from app.models.wishlist import (
+    WishlistCard, WishlistComment, WishlistFolder, WishlistPhoto, WishlistReaction,
+)
 
 __all__ = [
     "Activity",
@@ -33,5 +35,6 @@ __all__ = [
     "WishlistCard",
     "WishlistComment",
     "WishlistFolder",
+    "WishlistPhoto",
     "WishlistReaction",
 ]

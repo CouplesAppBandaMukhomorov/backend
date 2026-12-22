@@ -295,6 +295,13 @@ def test_every_request_body_is_described(spec):
             continue
         where = f"{method.upper()} {path}"
         content = body["content"]
+        if (path, method) == ("/api/v1/couple/wishlists/photos", "post"):
+            assert set(content) == {"multipart/form-data"}
+            body_ref = content["multipart/form-data"]["schema"]["$ref"]
+            multipart = spec["components"]["schemas"][body_ref.rsplit("/", 1)[-1]]
+            assert multipart["required"] == ["file"]
+            assert multipart["properties"]["file"]["format"] == "binary"
+            continue
         assert "application/json" in content, f"{where} без application/json"
         assert content["application/json"].get("examples"), f"{where} без примеров тела"
 

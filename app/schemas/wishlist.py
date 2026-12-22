@@ -68,6 +68,10 @@ class WishlistInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class WishlistPhotoRead(BaseModel):
+    photo_url: Url = Field(description="Абсолютный URL для чтения фото с Bearer-токеном.")
+
+
 class FolderCreate(WishlistInput):
     title: FolderTitle = Field(description="Название папки до 50 символов.")
     photo_url: Url | None = Field(

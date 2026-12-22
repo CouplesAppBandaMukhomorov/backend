@@ -18,6 +18,7 @@ from app.models.wishlist import (
     WishlistCard,
     WishlistComment,
     WishlistFolder,
+    WishlistPhoto,
     WishlistReaction,
 )
 from app.schemas.wishlist import (
@@ -28,7 +29,7 @@ from app.schemas.wishlist import (
     FolderRead,
     FolderUpdate,
 )
-from app.services import activity_service
+from app.services import activity_service, wishlist_photo_service
 
 PERSONAL_WISHLIST = "personal_wishlist"
 SHARED_PRESETS = (
@@ -52,6 +53,43 @@ class WishlistAccess:
             WishlistFolder.is_private.is_(False),
             WishlistFolder.owner_id == self.user_id,
         )
+
+
+async def require_photo_access(access: WishlistAccess, photo_id: uuid.UUID) -> None:
+    linked_folders = select(WishlistFolder.id).where(
+        or_(
+            WishlistFolder.photo_id == photo_id,
+            WishlistFolder.id.in_(
+                select(WishlistCard.folder_id).where(WishlistCard.photo_id == photo_id)
+            ),
+        )
+    )
+    photo = await access.db.scalar(
+        select(WishlistPhoto.id).where(
+            WishlistPhoto.id == photo_id,
+            WishlistPhoto.couple_id == access.couple_id,
+            or_(
+                linked_folders.where(access.visible_folder()).exists(),
+                (WishlistPhoto.uploader_id == access.user_id) & ~linked_folders.exists(),
+            ),
+        )
+    )
+    if photo is None:
+        raise wishlist_photo_service.photo_not_found()
+
+
+async def resolve_photo_id(access: WishlistAccess, url: str | None) -> uuid.UUID | None:
+    prefix = wishlist_photo_service.photo_url_prefix()
+    if not url or not prefix or not url.startswith(prefix):
+        return None
+    try:
+        photo_id = uuid.UUID(url[len(prefix):])
+    except ValueError as exc:
+        raise wishlist_photo_service.photo_not_found() from exc
+    if url != f"{prefix}{photo_id}":
+        raise wishlist_photo_service.photo_not_found()
+    await require_photo_access(access, photo_id)
+    return photo_id
 
 
 def add_shared_folders(db: AsyncSession, couple_id: uuid.UUID) -> None:
@@ -175,7 +213,10 @@ async def create_folder(access: WishlistAccess, payload: FolderCreate) -> Folder
     if payload.is_wishlist:
         fields["allows_activities"] = False
     folder = WishlistFolder(
-        couple_id=access.couple_id, owner_id=access.user_id, **fields
+        couple_id=access.couple_id,
+        owner_id=access.user_id,
+        photo_id=await resolve_photo_id(access, payload.photo_url),
+        **fields,
     )
     access.db.add(folder)
     await access.db.commit()
@@ -193,6 +234,8 @@ async def update_folder(
         changes["owner_id"] = access.user_id
     if changes.get("is_wishlist", folder.is_wishlist):
         changes["allows_activities"] = False
+    if "photo_url" in changes:
+        changes["photo_id"] = await resolve_photo_id(access, payload.photo_url)
     for field, value in changes.items():
         setattr(folder, field, value)
     if not folder.allows_activities:
@@ -375,7 +418,12 @@ async def create_card(
     fields = payload.model_dump(exclude={"is_activity"})
     activity = payload.is_activity if activity_provided else folder.allows_activities
     validate_card_fields(folder, activity, payload.price_min, payload.price_max)
-    card = WishlistCard(author_id=access.user_id, is_activity=activity, **fields)
+    card = WishlistCard(
+        author_id=access.user_id,
+        is_activity=activity,
+        photo_id=await resolve_photo_id(access, payload.photo_url),
+        **fields,
+    )
     access.db.add(card)
     await access.db.flush()
     if replay is not None:
@@ -455,6 +503,8 @@ async def update_card(
         changes.get("price_min", card.price_min),
         changes.get("price_max", card.price_max),
     )
+    if "photo_url" in changes:
+        changes["photo_id"] = await resolve_photo_id(access, payload.photo_url)
     apply_status(card, requested_status, folder, is_author)
     for field, value in changes.items():
         setattr(card, field, value)
