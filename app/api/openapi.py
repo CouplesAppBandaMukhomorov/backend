@@ -6,6 +6,12 @@ from pydantic.json_schema import models_json_schema
 from app.schemas.errors import ErrorResponse, ValidationErrorResponse
 
 ERROR_CODES: dict[str, tuple[int, str]] = {
+    "avatar_invalid": (400, "Нужен один статический JPEG, PNG или WebP до 16 мегапикселей."),
+    "avatar_too_large": (413, "Файл аватара превышает 5 МиБ."),
+    "avatar_not_found": (404, "Аватар отсутствует или недоступен."),
+    "avatar_save_failed": (500, "Не удалось обновить аватар профиля."),
+    "avatar_storage_error": (502, "Хранилище аватарок вернуло ошибку или недоступно."),
+    "avatar_storage_unconfigured": (503, "Для аватарок нужен настроенный S3, а для загрузки также API_SERVER_URL."),
     "automatic_event_read_only": (403, "Важную дату изменяют в профиле участника или пары."),
     "card_not_schedulable": (400, "Карточка недоступна для планирования по статусу или признаку активности."),
     "date_forbidden": (403, "Действие доступно только автору свидания или его партнёру согласно роли."),
@@ -352,6 +358,20 @@ def error_response(description: str) -> dict:
         "description": description,
         "content": {"application/json": {"schema": {"$ref": ERROR_REF}}},
     }
+
+
+AVATAR_STORAGE_ERRORS = {
+    502: error_response("Ошибка запроса к хранилищу. Код `avatar_storage_error`."),
+    503: error_response("Хранилище аватарок не настроено. Код `avatar_storage_unconfigured`."),
+}
+AVATAR_READ_RESPONSES = {
+    200: {
+        "description": "Содержимое аватарки в формате WebP.",
+        "content": {"image/webp": {"schema": {"type": "string", "format": "binary"}}},
+    },
+    404: error_response("Аватар отсутствует или недоступен. Код `avatar_not_found`."),
+    **AVATAR_STORAGE_ERRORS,
+}
 
 
 def _collect_refs(node: object) -> set[str]:

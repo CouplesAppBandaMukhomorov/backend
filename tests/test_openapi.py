@@ -248,6 +248,10 @@ def test_documented_error_codes_match_the_source():
         for pattern in CODE_PATTERNS:
             found.update(pattern.findall(text))
 
+    image_service = APP_DIR / "services" / "image_service.py"
+    suffixes = re.findall(r'\bcode=f"\{kind\}(_[a-z_]+)"', image_service.read_text(encoding="utf-8"))
+    found.update(f"{kind}{suffix}" for kind in ("avatar", "wishlist_photo") for suffix in suffixes)
+
     assert found, "не найдено ни одного кода ошибки — сломался парсер"
 
     documented = set(ERROR_CODES)
@@ -295,7 +299,7 @@ def test_every_request_body_is_described(spec):
             continue
         where = f"{method.upper()} {path}"
         content = body["content"]
-        if (path, method) == ("/api/v1/couple/wishlists/photos", "post"):
+        if method == "post" and path in {"/api/v1/couple/wishlists/photos", "/api/v1/users/me/avatar"}:
             assert set(content) == {"multipart/form-data"}
             body_ref = content["multipart/form-data"]["schema"]["$ref"]
             multipart = spec["components"]["schemas"][body_ref.rsplit("/", 1)[-1]]

@@ -13,6 +13,10 @@ class PasswordChangeRequest(BaseModel):
     new_password: str = Field(min_length=8, max_length=128, description="Новый пароль.")
 
 
+class AvatarRead(BaseModel):
+    avatar_url: str = Field(description="Ссылка на текущий загруженный аватар.")
+
+
 class UserRead(BaseModel):
     model_config = ConfigDict(
         from_attributes=True,

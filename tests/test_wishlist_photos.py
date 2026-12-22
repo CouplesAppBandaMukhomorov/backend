@@ -7,7 +7,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.services import wishlist_photo_service
+from app.services import image_service, wishlist_photo_service
 from tests.test_wishlists import API, couple_headers, get_folders
 
 
@@ -44,7 +44,7 @@ def photo_storage(monkeypatch):
     monkeypatch.setattr(settings, "wishlist_photo_s3_access_key_id", "test-key")
     monkeypatch.setattr(settings, "wishlist_photo_s3_secret_access_key", "test-secret")
     storage = FakeS3()
-    monkeypatch.setattr(wishlist_photo_service.boto3.session.Session, "client", lambda *args, **kwargs: storage)
+    monkeypatch.setattr(image_service.boto3.session.Session, "client", lambda *args, **kwargs: storage)
     return storage
 
 

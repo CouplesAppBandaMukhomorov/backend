@@ -139,8 +139,24 @@ POST   /auth/refresh         {refresh_token}
 ```
 GET    /users/me
 PATCH  /users/me             {display_name?, avatar_url?, birthday?, questionnaire?, couple_questionnaire?, couple_questionnaire_version?}
+POST   /users/me/avatar      multipart/form-data с полем file -> 201 {avatar_url}
 PATCH  /users/me/password    {current_password, new_password} -> 204
 ```
+
+Загрузка сразу устанавливает аватар профиля и доступна без пары. Передайте один
+статический JPEG, PNG или WebP до 5 МиБ и 16 мегапикселей. API сохраняет WebP без
+метаданных с длинной стороной до 512 пикселей. Внешнюю ссылку или `null` для удаления
+аватара по-прежнему можно передать в `PATCH /users/me`.
+
+Владелец и текущий партнёр получают файл по `GET` на `avatar_url` с
+`Authorization: Bearer <access_token>`. Для загруженного аватара в превью приглашения
+`inviter.avatar_url` содержит ссылку с кодом приглашения. Она открывается с Bearer-токеном, пока код
+действует и аватар актуален. Для отображения в браузере загрузите файл
+авторизованным запросом и передайте в `<img>` URL из `URL.createObjectURL`.
+
+Аватарки используют тот же приватный бакет, параметры `WISHLIST_PHOTO_S3_*` и
+`API_SERVER_URL`, что и фото Копилки. Выдайте сервисному ключу права
+`s3:PutObject`, `s3:GetObject` и `s3:DeleteObject` на префикс `avatars/`.
 
 `questionnaire` — анкета о себе, `couple_questionnaire` — личные ответы на вопросы анкеты
 текущей пары. Активные ответы также доступны в `members[].couple_questionnaire` при чтении пары.
